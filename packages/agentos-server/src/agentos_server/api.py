@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -11,25 +12,31 @@ from typing import Annotated
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
+from agentos.runs import RunEvent, RunRequest, RunView
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
+from agentos_server.fixture_worker import work_fixtures
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
+from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 
 PROBLEM_MEDIA = "application/problem+json"
 AUTH_CHALLENGE = {"WWW-Authenticate": "Bearer"}
 bearer_scheme = HTTPBearer(auto_error=False)
-WORKFLOW_BODY_LIMIT = 32 * 1024
+BODY_LIMIT = 32 * 1024
+RunId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 @dataclass(frozen=True)
@@ -78,24 +85,24 @@ def unique_json_object(items: list[tuple[str, object]]) -> dict[str, object]:
     return mapping
 
 
-async def read_workflow(request: Request) -> WorkflowSpec:
+async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Body:
     types = request.headers.getlist("content-type")
     if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
-        raise Denial(415, "unsupported_media_type", "Submit the workflow as application/json")
+        raise Denial(415, "unsupported_media_type", "Submit requests as application/json")
     body = bytearray()
     try:
         async with asyncio.timeout(5):
             async for chunk in request.stream():
-                if len(body) + len(chunk) > WORKFLOW_BODY_LIMIT:
-                    raise Denial(413, "body_too_large", "Workflow request exceeds 32 KiB")
+                if len(body) + len(chunk) > BODY_LIMIT:
+                    raise Denial(413, "body_too_large", "Request exceeds 32 KiB")
                 body.extend(chunk)
     except TimeoutError:
-        raise Denial(408, "request_timeout", "Workflow request body arrived too slowly") from None
+        raise Denial(408, "request_timeout", "Request body arrived too slowly") from None
     except ClientDisconnect:
-        raise Denial(400, "incomplete_request", "Workflow request body was interrupted") from None
+        raise Denial(400, "incomplete_request", "Request body was interrupted") from None
     try:
         json.loads(body, object_pairs_hook=unique_json_object)
-        return WorkflowSpec.model_validate_json(body)
+        return model.model_validate_json(body)
     except (ValueError, RecursionError):
         raise Denial(422, "invalid_request", "Request does not match the v1 schema") from None
 
@@ -108,8 +115,13 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        async with storage(engine):
-            yield
+        stop = asyncio.Event()
+        async with storage(engine), asyncio.TaskGroup() as tasks:
+            tasks.create_task(work_fixtures(engine, stop))
+            try:
+                yield
+            finally:
+                stop.set()
 
     app = FastAPI(
         title="AgentOS",
@@ -156,6 +168,22 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
     async def access_denied(request: Request, exc: Denial) -> JSONResponse:
         headers = AUTH_CHALLENGE if exc.status == 401 else None
         return problem(request, exc.status, exc.code, exc.title, headers)
+
+    @app.exception_handler(RunRejected)
+    async def run_rejected(request: Request, exc: RunRejected) -> JSONResponse:
+        outcomes = {
+            "idempotency_conflict": (409, "Idempotency key is tied to another run request"),
+            "queue_full": (429, "The local run queue is full"),
+            "workflow_not_found": (404, "Workflow revision not found"),
+            "run_terminal": (409, "Run completed before cancellation"),
+        }
+        status, title = outcomes[exc.code]
+        return problem(request, status, exc.code, title)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, _: SQLAlchemyError) -> JSONResponse:
+        emit("database_unavailable", request_id=request.state.request_id)
+        return problem(request, 503, "not_ready", "Storage is unavailable")
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
@@ -254,7 +282,7 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
         workflow_id: ResourceId,
         scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> WorkflowRevision:
-        spec = await read_workflow(request)
+        spec = await read_json(request, WorkflowSpec)
         try:
             plan = compile_workflow(spec)
         except InvalidWorkflow as exc:
@@ -297,6 +325,87 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
             raise Denial(503, "not_ready", "Storage is unavailable") from None
         if view is None:
             raise Denial(404, "not_found", "Workflow revision not found")
+        return view
+
+    run_errors: dict[int | str, dict[str, object]] = {
+        401: problem_docs("A valid local bearer credential is required"),
+        404: problem_docs("Resource not found"),
+        422: problem_docs("Request does not match the v1 schema"),
+        503: problem_docs("Storage is unavailable"),
+    }
+
+    @app.post(
+        "/api/v1/runs",
+        response_model=RunView,
+        responses=run_errors
+        | {
+            202: {"model": RunView, "description": "Run queued"},
+            409: problem_docs("Idempotency key conflicts"),
+            429: problem_docs("The local run queue is full"),
+        },
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": "Idempotency-Key",
+                    "in": "header",
+                    "required": True,
+                    "schema": {"type": "string", "pattern": IDEMPOTENCY_KEY.pattern},
+                }
+            ],
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": RunRequest.model_json_schema()}},
+            },
+        },
+    )
+    async def admit_run(
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> RunView:
+        keys = request.headers.getlist("idempotency-key")
+        if len(keys) != 1 or IDEMPOTENCY_KEY.fullmatch(keys[0]) is None:
+            raise Denial(422, "invalid_idempotency_key", "Supply one valid Idempotency-Key header")
+        submission = await read_json(request, RunRequest)
+        async with engine.begin() as connection:
+            repo = RunRepository(connection, scope.workspace_id)
+            view, created = await repo.admit(submission, scope.actor_id, keys[0])
+        response.status_code = 202 if created else 200
+        response.headers["Location"] = f"/api/v1/runs/{view.id}"
+        return view
+
+    @app.get("/api/v1/runs/{run_id}", response_model=RunView, responses=run_errors)
+    async def get_run(
+        run_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> RunView:
+        async with engine.connect() as connection:
+            view = await RunRepository(connection, scope.workspace_id).get(run_id)
+        if view is None:
+            raise Denial(404, "not_found", "Run not found")
+        return view
+
+    @app.get("/api/v1/runs/{run_id}/events", response_model=list[RunEvent], responses=run_errors)
+    async def get_run_events(
+        run_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> list[RunEvent]:
+        async with engine.connect() as connection:
+            repo = RunRepository(connection, scope.workspace_id)
+            if await repo.get(run_id) is None:
+                raise Denial(404, "not_found", "Run not found")
+            return await repo.events(run_id)
+
+    @app.post(
+        "/api/v1/runs/{run_id}/cancel",
+        response_model=RunView,
+        responses=run_errors | {409: problem_docs("Run completed before cancellation")},
+    )
+    async def cancel_run(
+        run_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> RunView:
+        async with engine.begin() as connection:
+            view = await RunRepository(connection, scope.workspace_id).cancel(run_id)
+        if view is None:
+            raise Denial(404, "not_found", "Run not found")
         return view
 
     return app

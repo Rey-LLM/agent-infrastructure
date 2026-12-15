@@ -3,6 +3,7 @@ import os
 from uuid import uuid4
 
 import pytest
+from agentos.runs import RunRequest
 from agentos.workflows import WorkflowSpec
 from agentos_server.database import (
     WorkspaceRepository,
@@ -13,6 +14,7 @@ from agentos_server.database import (
     storage,
     workspaces,
 )
+from agentos_server.run_repository import RunRepository, process_fixture
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 from sqlalchemy import select, text
@@ -96,3 +98,37 @@ async def test_postgres_publish_once_and_preserve_workspace_boundary(postgres_ur
                 select(audit_records.c.revision).where(audit_records.c.workspace_id == owner)
             )
             assert result.scalar_one() == plan.revision
+
+
+@pytest.mark.orchestration
+@pytest.mark.asyncio
+async def test_postgres_workers_cannot_complete_same_fixture(postgres_url: URL) -> None:
+    plan = compile_workflow(
+        WorkflowSpec.model_validate_json(
+            '{"schema_version":1,"output":"note","max_model_calls":1,'
+            '"nodes":[{"kind":"fixture_agent","id":"note","required_terms":["migration"]}]}'
+        )
+    )
+    owner = uuid4().hex
+    async with storage(postgres_engine(postgres_url)) as engine:
+        await migrate(engine)
+        async with engine.begin() as connection:
+            await connection.execute(workspaces.insert().values(id=owner, name="Owner"))
+            await WorkflowRepository(connection, owner).publish(
+                "notes", plan, actor_id="owner", request_id=uuid4().hex
+            )
+            submission = RunRequest(workflow_id="notes", revision=plan.revision)
+            run, admitted = await RunRepository(connection, owner).admit(submission, "owner", "run")
+            assert admitted
+        async with engine.begin() as first:
+            assert await process_fixture(first)
+            async with engine.begin() as second:
+                assert not await process_fixture(second)
+        async with engine.connect() as connection:
+            repo = RunRepository(connection, owner)
+            view = await repo.get(run.id)
+            assert view is not None and view.status == "succeeded"
+            assert [event.type for event in await repo.events(run.id)] == [
+                "run.queued",
+                "run.succeeded",
+            ]

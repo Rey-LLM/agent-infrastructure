@@ -2,7 +2,7 @@
 
 Open-source, local-first infrastructure for building, orchestrating, securing, evaluating, and monitoring AI agents.
 
-The current development milestone provides a CLI, a loopback HTTP API, authenticated workflow publishing, and portable database migrations. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for verified environments and upcoming capabilities.
+The offline release-review demo publishes a workflow, runs two deterministic agents and a join, then records the result and events in SQLite. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for verified environments and upcoming capabilities.
 
 ## Quick start
 
@@ -13,6 +13,7 @@ uv python install 3.12.16
 uv sync --locked --all-packages --group dev
 uv run --locked --all-packages agentos init --profile local
 uv run --locked --all-packages agentos doctor --profile local
+uv run --locked --all-packages agentos demo --profile local
 uv run --locked --all-packages agentos serve --profile local
 ```
 

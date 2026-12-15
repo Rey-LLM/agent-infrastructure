@@ -11,7 +11,22 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, ForeignKey, MetaData, String, Table, Text, event, select, text
+from sqlalchemy import (
+    JSON,
+    Column,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    event,
+    select,
+    text,
+)
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -42,6 +57,42 @@ audit_records = Table(
     Column("resource_id", String(64), nullable=False),
     Column("revision", String(64), nullable=False),
     Column("timestamp", String(32), nullable=False),
+)
+runs = Table(
+    "runs",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("workflow_id", String(64), nullable=False),
+    Column("revision", String(64), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("idempotency_key", String(64), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("created_at", String(32), nullable=False),
+    Column("result", JSON),
+    Column("error_code", String(64)),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_id", "revision"],
+        [
+            "workflow_revisions.workspace_id",
+            "workflow_revisions.workflow_id",
+            "workflow_revisions.revision",
+        ],
+    ),
+    UniqueConstraint("workspace_id", "actor_id", "idempotency_key", name="uq_runs_idempotency"),
+    Index("ix_runs_queue", "status", "created_at", "id"),
+)
+run_events = Table(
+    "run_events",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("run_id", String(32), primary_key=True),
+    Column("run_seq", Integer, primary_key=True),
+    Column("event_id", String(32), nullable=False),
+    Column("type", String(32), nullable=False),
+    Column("timestamp", String(32), nullable=False),
+    Column("correlation_id", String(32), nullable=False),
+    ForeignKeyConstraint(["workspace_id", "run_id"], ["runs.workspace_id", "runs.id"]),
 )
 
 SQLITE_TIMEOUT_SECONDS = 3

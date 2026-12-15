@@ -7,7 +7,8 @@ import json
 import socket
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from agentos_server.database import (
     storage,
     verify_sqlite_version,
 )
+from agentos_server.demo import run_demo
 from agentos_server.diagnostics import emit
 from agentos_server.profile import LOCAL_BIND, LocalProfile, LocalProfileError
 
@@ -44,6 +46,7 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     _profile_options(commands.add_parser("init", help="Initialize and migrate a local profile"))
     _profile_options(commands.add_parser("doctor", help="Check local credentials and storage"))
+    _profile_options(commands.add_parser("demo", help="Run the packaged offline fixture"))
     db = commands.add_parser("db", help="Manage the local database")
     db_commands = db.add_subparsers(dest="db_command", required=True)
     _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
@@ -93,9 +96,8 @@ def _doctor(profile: LocalProfile, json_output: bool) -> int:
     return 0
 
 
-def _serve(profile: LocalProfile, port: int) -> int:
-    _require_storage(profile)
-    digest = hashlib.sha256(profile.read_token()).digest()
+@contextmanager
+def _bind_loopback(port: int) -> Iterator[socket.socket]:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         if sys.platform == "win32":
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -105,26 +107,61 @@ def _serve(profile: LocalProfile, port: int) -> int:
             listener.bind((LOCAL_BIND, port))
         except OSError:
             raise LocalProfileError("Could not bind to the requested loopback port.") from None
-        actual_port = listener.getsockname()[1]
-        server = uvicorn.Server(
-            uvicorn.Config(
-                create_app(profile, actual_port, digest),
-                host=LOCAL_BIND,
-                port=actual_port,
-                proxy_headers=False,
-                access_log=False,
-                log_config=None,
-                log_level="critical",
-                timeout_graceful_shutdown=5,
-                limit_concurrency=64,
-                timeout_keep_alive=5,
-                ws="none",
-            )
+        yield listener
+
+
+def _local_server(profile: LocalProfile, port: int, token: bytes) -> uvicorn.Server:
+    return uvicorn.Server(
+        uvicorn.Config(
+            create_app(profile, port, hashlib.sha256(token).digest()),
+            host=LOCAL_BIND,
+            port=port,
+            proxy_headers=False,
+            access_log=False,
+            log_config=None,
+            log_level="critical",
+            timeout_graceful_shutdown=5,
+            limit_concurrency=64,
+            timeout_keep_alive=5,
+            ws="none",
         )
+    )
+
+
+def _serve(profile: LocalProfile, port: int) -> int:
+    _require_storage(profile)
+    with _bind_loopback(port) as listener:
+        actual_port = listener.getsockname()[1]
+        server = _local_server(profile, actual_port, profile.read_token())
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
     if not server.started:
         raise LocalProfileError("The local API failed to start.")
+    return 0
+
+
+def _demo(profile: LocalProfile, json_output: bool) -> int:
+    _require_storage(profile)
+    token = profile.read_token()
+    with _bind_loopback(0) as listener:
+        server = _local_server(profile, listener.getsockname()[1], token)
+        run, events = asyncio.run(run_demo(server, listener, token))
+    if json_output:
+        print(
+            json.dumps(
+                {
+                    "run": run.model_dump(mode="json"),
+                    "events": [event.model_dump(mode="json") for event in events],
+                }
+            )
+        )
+    else:
+        print(f"Fixture run {run.id} {run.status}.")
+        if run.result is not None:
+            for finding in run.result.findings:
+                state = "present" if finding.present else "missing"
+                print(f"{finding.agent_id} | {finding.term} | {state}")
+            print(f"Model calls {run.result.model_calls}, cost USD {run.result.cost_usd}.")
     return 0
 
 
@@ -139,6 +176,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
         with profile.exclusive():
             if args.command == "serve":
                 return _serve(profile, args.port)
+            if args.command == "demo":
+                return _demo(profile, args.json)
             profile.provision_token()
             profile.create_database_file()
             enable_sqlite_wal(profile.database)

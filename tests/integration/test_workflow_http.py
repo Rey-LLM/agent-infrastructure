@@ -3,6 +3,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from alembic import command
 from test_local_foundation import cli, get, request, server
 
 pytestmark = pytest.mark.orchestration
-EXAMPLE = Path(__file__).parents[2] / "examples" / "release-review" / "workflow.json"
+EXAMPLE = files("agentos_server").joinpath("examples/release_review.json")
 REVISIONS = "/api/v1/workflows/release-review/revisions"
 
 
@@ -49,7 +50,7 @@ def test_upgrade_retains_existing_profile(tmp_path: Path) -> None:
     with closing(sqlite3.connect(profile.database)) as db:
         assert db.execute("SELECT name FROM workspaces").fetchall() == [("Existing",)]
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0002_workflow_revisions",
+            "0003_fixture_runs",
         )
 
 
