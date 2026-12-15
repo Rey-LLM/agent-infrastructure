@@ -17,6 +17,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentos_server.api import create_app
+from agentos_server.backup import backup_profile_database, restore_profile_database
 from agentos_server.broker import ToolRegistry
 from agentos_server.database import (
     enable_sqlite_wal,
@@ -53,6 +54,13 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     db = commands.add_parser("db", help="Manage the local database")
     db_commands = db.add_subparsers(dest="db_command", required=True)
     _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
+    backup_cmd = db_commands.add_parser("backup", help="Create a verified SQLite backup")
+    _profile_options(backup_cmd)
+    backup_cmd.add_argument("--output", type=Path, required=True, help="Backup file destination")
+    restore_cmd = db_commands.add_parser("restore", help="Restore a SHA-256 verified backup")
+    _profile_options(restore_cmd)
+    restore_cmd.add_argument("--input", type=Path, required=True, help="Backup file source")
+    restore_cmd.add_argument("--sha256", required=True, help="Expected SHA-256 hex digest")
     serve = commands.add_parser("serve", help="Start the local API on loopback")
     _profile_options(serve, output=False)
     serve.add_argument(
@@ -293,6 +301,32 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
                 )
             if args.command == "mcp-serve":
                 return _mcp_serve(profile)
+            if args.command == "db" and args.db_command == "backup":
+                _require_storage(profile)
+                dest, digest_hex, size = backup_profile_database(profile, args.output)
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "status": "backed_up",
+                                "path": str(dest),
+                                "sha256": digest_hex,
+                                "size_bytes": size,
+                            }
+                        )
+                    )
+                else:
+                    print(f"Backed up database to {dest} ({size} bytes, sha256={digest_hex}).")
+                return 0
+            if args.command == "db" and args.db_command == "restore":
+                restored_sha = restore_profile_database(profile, args.input, args.sha256)
+                if not asyncio.run(_check_storage(profile)):
+                    raise LocalProfileError("Restored database failed readiness verification.")
+                if args.json:
+                    print(json.dumps({"status": "restored", "sha256": restored_sha}))
+                else:
+                    print(f"Restored database (sha256={restored_sha}).")
+                return 0
             if args.command == "demo":
                 return _demo(profile, args.json)
             profile.provision_token()

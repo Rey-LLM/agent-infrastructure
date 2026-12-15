@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:17.2-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${AGENTOS_DB_USER:-agentos}
+      POSTGRES_PASSWORD: ${AGENTOS_DB_PASSWORD:?Set AGENTOS_DB_PASSWORD in your environment}
+      POSTGRES_DB: ${AGENTOS_DB_NAME:-agentos}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AGENTOS_DB_USER:-agentos} -d ${AGENTOS_DB_NAME:-agentos}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentos_internal
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - agentos_internal
+
+  agentos:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AGENTOS_DATABASE_URL: postgresql+asyncpg://${AGENTOS_DB_USER:-agentos}:${AGENTOS_DB_PASSWORD:?Set AGENTOS_DB_PASSWORD}@postgres:5432/${AGENTOS_DB_NAME:-agentos}
+      AGENTOS_AUTH_JWT_SECRET: ${AGENTOS_AUTH_JWT_SECRET:?Set AGENTOS_AUTH_JWT_SECRET}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - agentos_data:/var/lib/agentos
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agentos_internal
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  agentos_data:
+
+networks:
+  agentos_internal:
+    driver: bridge

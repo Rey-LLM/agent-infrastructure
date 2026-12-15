@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from importlib.resources import files
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
@@ -62,6 +62,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from agentos_server.auth import AuthError, HostedIdentityConfig, JwtAuthenticator, require_role
 from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
@@ -107,6 +108,7 @@ IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 class LocalPrincipal:
     workspace_id: str
     actor_id: str
+    role: str = "admin"
 
 
 def problem(
@@ -199,10 +201,16 @@ def create_app(
     enable_mcp_server: bool = False,
     enable_artifacts: bool = False,
     enable_ui: bool = False,
+    hosted_auth: HostedIdentityConfig | None = None,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
-    valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
+    valid_hosts = (
+        set(hosted_auth.allowed_hosts)
+        if hosted_auth is not None
+        else ({host, LOCAL_BIND} if port == 80 else {host})
+    )
+    jwt_auth = JwtAuthenticator(hosted_auth) if hosted_auth is not None else None
     engine = sqlite_engine(profile.database)
     registry = ToolRegistry(enabled=not disable_fixture_tools, enable_artifacts=enable_artifacts)
     sandbox = PolicyEnforcedSandbox()
@@ -280,6 +288,11 @@ def create_app(
         headers = AUTH_CHALLENGE if exc.status == 401 else None
         return problem(request, exc.status, exc.code, exc.title, headers)
 
+    @app.exception_handler(AuthError)
+    async def auth_error(request: Request, exc: AuthError) -> JSONResponse:
+        headers = AUTH_CHALLENGE if exc.status == 401 else None
+        return problem(request, exc.status, exc.code, exc.title, headers)
+
     @app.exception_handler(RunRejected)
     async def run_rejected(request: Request, exc: RunRejected) -> JSONResponse:
         outcomes = {
@@ -329,17 +342,26 @@ def create_app(
         request: Request,
         authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     ) -> LocalPrincipal:
-        if (
-            authorization is None
-            or len(request.headers.getlist("authorization")) != 1
-            or len(authorization.credentials) != 43
-            or not authorization.credentials.isascii()
-        ):
+        if authorization is None or len(request.headers.getlist("authorization")) != 1:
+            raise Denial(401, "unauthenticated", "A valid local bearer credential is required")
+        if jwt_auth is not None:
+            principal = jwt_auth.verify(authorization.credentials)
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                action: Literal["approve", "write"] = (
+                    "approve" if "/approvals/" in request.url.path else "write"
+                )
+                require_role(principal, action)
+            return LocalPrincipal(
+                workspace_id=principal.workspace_id,
+                actor_id=principal.actor_id,
+                role=principal.role,
+            )
+        if len(authorization.credentials) != 43 or not authorization.credentials.isascii():
             raise Denial(401, "unauthenticated", "A valid local bearer credential is required")
         candidate = hashlib.sha256(authorization.credentials.encode("ascii")).digest()
         if not hmac.compare_digest(token_digest, candidate):
             raise Denial(401, "unauthenticated", "A valid local bearer credential is required")
-        return LocalPrincipal(workspace_id=LOCAL_WORKSPACE, actor_id="local-owner")
+        return LocalPrincipal(workspace_id=LOCAL_WORKSPACE, actor_id="local-owner", role="admin")
 
     @app.get(
         "/api/v1/workspaces/{workspace_id}",

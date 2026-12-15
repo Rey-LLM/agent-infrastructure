@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Phase 10 is complete; proceeding to Phase 11 (hosted identity/RBAC, backup/restore, container deployment, and operations). Main includes Phases 1–9 plus Phase 10 opt-in local Web Dashboard and visual DAG editor (`--enable-ui`). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Phase 11 is complete; proceeding to Phase 12 (end-to-end reference journey, isolated wheel packaging smoke, and release readiness). Main includes Phases 1–10 plus Phase 11 hosted JWT/RBAC verification, verified backup/restore CLI, and container deployment artifacts. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -23,6 +23,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - [Checkpoints, replay, and scheduling](docs/recovery-and-scheduling.md) persist step-level snapshots (`/api/v1/runs/{run_id}/checkpoints`), fork new runs from checkpoints (`/api/v1/checkpoints/{checkpoint_id}/fork`), run zero-side-effect deterministic replay (`/api/v1/runs/{run_id}/replay`), and dispatch recurring interval schedules (`/api/v1/schedules/*`).
 - [Python SDK and expanded CLI](docs/sdk-and-cli.md) provide typed `AgentOSClient` / `AsyncAgentOSClient` and CLI subcommands (`workflows`, `runs`, `tools`, `approvals`, `artifacts`, `memory`, `evals`, `traces`, `metrics`, `schedules`) in `agentos-client` with Pydantic as its sole runtime dependency.
 - [Local Web Dashboard and visual DAG editor](docs/dashboard.md) (`--enable-ui`) serves a zero-CDN control plane at `/ui` under strict CSP (`script-src 'self'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, and same-origin bearer auth.
+- [Deployment and operations](docs/deployment.md) add verified JWT identity and workspace RBAC (`viewer`, `operator`, `admin`), atomic `agentos db backup` / `restore` with SHA-256 checksum enforcement, and hardened non-root `Dockerfile` and `docker-compose.yml`.
 
 ## Verification
 
@@ -32,9 +33,9 @@ Commands below ran locally with CPython 3.12.16 and 3.13.18, SQLite 3.55.0 and d
 | --- | --- |
 | `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 116 passed on CPython 3.12.16, including 56 gateway, 9 native broker, 8 plugin, 8 MCP, 5 security/approval, and 2 Phase 7 evaluation/tracing/metrics checks. |
 | `python scripts/test_postgres.py --bin <local-bin>` | Exit 0, 30 passed on 3.12.16 with `AGENTOS_TEST_QDRANT_BIN` set to Qdrant 1.20.3 (prior lane baseline; MCP, approval, and observability tests parameterized for PostgreSQL). |
-| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 55 source files. |
+| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 57 source files. |
 | Build and install client, server and sample wheels using the [isolated smoke procedure](examples/plugin/README.md) | Exit 0. Imported gateway and memory modules, checked package data, ran init, demo and doctor away from the checkout. Two model calls, eight ordered events, no provider. Installed plugin succeeded, restart without activation rejected the pinned revision. |
 
 ## Open gates and next task
 
-Proceed to Phase 11: hosted identity/RBAC verification (JWT/OIDC workspace claims), database backup/restore tooling, container deployment (`Dockerfile`, `docker-compose.yml`), and operations guide. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Proceed to Phase 12: full end-to-end reference journey verification (release review -> durable approval -> artifact publication -> denial -> restart inspection -> offline replay), isolated wheel build and smoke checks, and final release documentation. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

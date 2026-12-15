@@ -57,3 +57,7 @@ Untrusted code execution uses a fail-closed sandbox policy interface (`SandboxPo
 ## Opt-in local web dashboard
 
 The local web dashboard and visual DAG editor require explicit opt-in (`--enable-ui`). Assets are bundled inside `agentos-server` with zero external CDN requests and served under strict `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. The server never embeds credentials in UI responses; operators enter the local bearer token in-memory in the browser and all API calls remain protected by same-origin `Host`/`Origin` checks and bearer authentication.
+
+## Hosted identity, RBAC, and backups
+
+Hosted deployments verify signed JWT credentials (`HS256` or `RS256`) with strict issuer, audience, expiration, workspace claim, and role (`viewer`, `operator`, `admin`) checks. Every request derives workspace scope solely from verified claims and enforces role permissions (`viewer` read-only, `operator` read/write/approve, `admin` full workspace administration). `agentos db backup` produces consistent online SQLite backups with SHA-256 manifests, and `agentos db restore` requires an exact SHA-256 match and post-restore integrity verification before replacing a profile database.
