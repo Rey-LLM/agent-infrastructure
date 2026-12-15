@@ -1,0 +1,12 @@
+{
+  "plugins": [
+    {
+      "name": "plugin_notes",
+      "api_version": 1,
+      "distribution": "agentos-example-notes",
+      "version": "1.0.0",
+      "entry_point": "agentos_example_notes:read",
+      "source_sha256": "15396308a91f0cd5f616208de91392993418cd78c662999d7810c6591c51262f"
+    }
+  ]
+}

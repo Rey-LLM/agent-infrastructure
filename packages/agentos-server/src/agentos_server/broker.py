@@ -8,7 +8,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal
 
-from agentos.tools import ToolInput, ToolManifest, ToolOperation, ToolOutput
+from agentos.tools import PluginManifest, ToolInput, ToolManifest, ToolOperation, ToolOutput
 from agentos.workflows import FixtureAgent
 from pydantic import ValidationError
 from sqlalchemy import and_, case, select
@@ -29,7 +29,9 @@ def digest(data: object) -> str:
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
 
 
-def manifest(name: str, effect: Literal["read", "local_marker"]) -> ToolManifest:
+def manifest(
+    name: str, effect: Literal["read", "local_marker"], plugin: PluginManifest | None = None
+) -> ToolManifest:
     contract = {
         "name": name,
         "effect": effect,
@@ -37,7 +39,11 @@ def manifest(name: str, effect: Literal["read", "local_marker"]) -> ToolManifest
         "input": ToolInput.model_json_schema(),
         "output": ToolOutput.model_json_schema(),
     }
-    return ToolManifest(name=name, effect=effect, version=1, digest=digest(contract), enabled=True)
+    if plugin:
+        contract["plugin"] = plugin.model_dump(mode="json")
+    return ToolManifest(
+        name=name, effect=effect, version=1, digest=digest(contract), enabled=True, plugin=plugin
+    )
 
 
 NATIVE = {
@@ -57,15 +63,22 @@ class ToolRegistry:
     def __init__(self, enabled: bool = True) -> None:
         self.handlers: dict[str, Handler] = dict.fromkeys(NATIVE, read_bundled_notes)
         self.enabled = enabled
+        self.manifests = NATIVE.copy()
+
+    def register(self, plugin: PluginManifest, handler: Handler) -> None:
+        if plugin.name in self.manifests:
+            raise ValueError("Duplicate tool")
+        self.manifests[plugin.name] = manifest(plugin.name, "read", plugin)
+        self.handlers[plugin.name] = handler
 
     def catalog(self) -> list[ToolManifest]:
         return [
             item.model_copy(update={"enabled": self.enabled and name in self.handlers})
-            for name, item in NATIVE.items()
+            for name, item in self.manifests.items()
         ]
 
     def resolve(self, name: str, pin: str) -> Handler | None:
-        if not self.enabled or name not in NATIVE or NATIVE[name].digest != pin:
+        if not self.enabled or name not in self.manifests or self.manifests[name].digest != pin:
             return None
         return self.handlers.get(name)
 
@@ -209,6 +222,9 @@ class ToolBroker:
             failure = "tool_disconnected"
         except (ValidationError, AttributeError, TypeError, ValueError):
             pass
+        except Exception:
+            # In-process extension failures must not disclose exception text or kill the worker.
+            failure = "tool_error"
 
         async with self.engine.begin() as db:
             now = await lease.lock(db)
@@ -236,7 +252,7 @@ class ToolBroker:
                 )
                 if not receipt:
                     raise StepFailure("tool_unavailable")
-                if NATIVE[row.tool].effect == "local_marker":
+                if self.registry.manifests[row.tool].effect == "local_marker":
                     await self._mark(db, lease, receipt, now)
                 return result
         raise StepFailure(failure, retryable=failure == "tool_disconnected")

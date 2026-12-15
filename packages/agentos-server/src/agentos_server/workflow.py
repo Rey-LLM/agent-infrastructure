@@ -31,6 +31,13 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
     for node in spec.nodes:
         if isinstance(node, FixtureAgent) and node.tool_revision and not node.tools:
             raise InvalidWorkflow("invalid_tool_pin", "A tool revision requires a declared tool")
+        if (
+            isinstance(node, FixtureAgent)
+            and node.tools
+            and node.tools[0].startswith("plugin_")
+            and not node.tool_revision
+        ):
+            raise InvalidWorkflow("missing_tool_pin", "Pin the approved plugin's tool revision")
         parents = node.depends_on
         if isinstance(node, Join) and len(parents) < 2:
             raise InvalidWorkflow("invalid_join", "A join requires at least two parents")

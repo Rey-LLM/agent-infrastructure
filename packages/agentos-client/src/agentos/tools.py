@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from agentos.models import StrictInput
-from agentos.workflows import ResourceId, RevisionId
+from agentos.workflows import PluginName, ResourceId, RevisionId
 
 
 class ToolInput(StrictInput):
@@ -16,12 +16,22 @@ class ToolOutput(StrictInput):
     notes: Annotated[str, Field(min_length=1, max_length=4096)]
 
 
+class PluginManifest(StrictInput):
+    name: PluginName
+    api_version: Literal[1]
+    distribution: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+    version: Annotated[str, Field(pattern=r"^[0-9][a-zA-Z0-9.+-]{0,63}$")]
+    entry_point: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}:[a-z][a-z0-9_]{0,63}$")]
+    source_sha256: RevisionId
+
+
 class ToolManifest(StrictInput):
     name: ResourceId
     version: int
     effect: Literal["read", "local_marker"]
     digest: RevisionId
     enabled: bool
+    plugin: PluginManifest | None = None
 
 
 class ToolOperation(StrictInput):

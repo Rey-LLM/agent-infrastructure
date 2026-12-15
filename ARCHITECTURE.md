@@ -37,3 +37,5 @@ SQL owns private [memory records and session revisions](docs/memory.md). A proje
 ## Tool operations
 
 The [tool broker](docs/tool-broker.md) shares the scheduler's per-run lock. Reservation inserts the held operation in the claim's attempt. Dispatch commits before handler invocation, and successful completion requires the corresponding durable receipt. A stable operation identifier deduplicates the optional SQL marker across attempts. The public tool endpoints expose manifests and history. Model proposals remain data.
+
+[Trusted plugins](examples/plugin/README.md) are opt-in, installed Python entry points. The server validates all operator approvals before loading required read-only handlers. A plugin's source digest and provenance contribute to the pinned tool manifest. Plugins execute with server privileges.

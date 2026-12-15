@@ -42,6 +42,7 @@ from agentos_server.database import WorkspaceRepository, local_storage_ready, sq
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
 from agentos_server.memory import Conflict, MemoryStore, Missing
+from agentos_server.plugins import activate
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.providers.config import GatewayConfig, ProviderError
 from agentos_server.providers.gateway import ModelGateway
@@ -151,12 +152,15 @@ def create_app(
     config: GatewayConfig | None = None,
     qdrant_port: int | None = None,
     disable_fixture_tools: bool = False,
+    enable_plugins: bool = False,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
     valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
     engine = sqlite_engine(profile.database)
     registry = ToolRegistry(enabled=not disable_fixture_tools)
+    if enable_plugins and registry.enabled:
+        activate(profile, registry)
     index = Qdrant(qdrant_port) if qdrant_port else None
 
     @asynccontextmanager

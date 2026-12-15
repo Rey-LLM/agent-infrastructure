@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ResourceId = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,64}$")]
 RevisionId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+PluginName = Annotated[str, Field(pattern=r"^plugin_[a-z0-9_]{1,57}$")]
 Term = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
 
 
@@ -20,7 +21,9 @@ class FixtureAgent(Step):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     kind: Literal["fixture_agent"]
-    tools: Annotated[tuple[Literal["read_notes", "mark_review"], ...], Field(max_length=1)] = ()
+    tools: Annotated[
+        tuple[Literal["read_notes", "mark_review"] | PluginName, ...], Field(max_length=1)
+    ] = ()
     tool_revision: RevisionId | None = None
     memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
     required_terms: Annotated[tuple[Term, ...], Field(min_length=1, max_length=8)]

@@ -228,3 +228,4 @@ local.token
 agentos.sqlite3*
 profile.lock
 gateway.json
+plugins.json

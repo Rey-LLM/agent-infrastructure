@@ -56,6 +56,11 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     serve.add_argument(
         "--disable-fixture-tools", action="store_true", help="Deny fixture tool dispatch"
     )
+    serve.add_argument(
+        "--enable-plugins",
+        action="store_true",
+        help="Load approved local tools from private plugins.json",
+    )
     serve.add_argument("--qdrant-port", type=int, help="Use a dedicated loopback Qdrant service")
     serve.add_argument(
         "--enable-gateway",
@@ -134,6 +139,7 @@ def _local_server(
     enable_gateway: bool = False,
     qdrant_port: int | None = None,
     disable_fixture_tools: bool = False,
+    enable_plugins: bool = False,
 ) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
@@ -144,6 +150,7 @@ def _local_server(
                 load_config(profile) if enable_gateway else None,
                 qdrant_port,
                 disable_fixture_tools,
+                enable_plugins,
             ),
             host=LOCAL_BIND,
             port=port,
@@ -165,6 +172,7 @@ def _serve(
     enable_gateway: bool,
     qdrant_port: int | None,
     disable_fixture_tools: bool,
+    enable_plugins: bool,
 ) -> int:
     _require_storage(profile)
     with _bind_loopback(port) as listener:
@@ -176,6 +184,7 @@ def _serve(
             enable_gateway=enable_gateway,
             qdrant_port=qdrant_port,
             disable_fixture_tools=disable_fixture_tools,
+            enable_plugins=enable_plugins,
         )
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
@@ -225,6 +234,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
                     args.enable_gateway,
                     args.qdrant_port,
                     args.disable_fixture_tools,
+                    args.enable_plugins,
                 )
             if args.command == "demo":
                 return _demo(profile, args.json)

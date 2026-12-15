@@ -1,0 +1,17 @@
+[project]
+name = "agentos-example-notes"
+version = "1.0.0"
+requires-python = ">=3.12"
+description = "AgentOS trusted fixture tool example"
+dependencies = ["agentos-client==0.1.0a1"]
+license = "Apache-2.0"
+
+[project.entry-points."agentos.trusted_tools"]
+plugin_notes = "agentos_example_notes:read"
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["agentos_example_notes.py"]

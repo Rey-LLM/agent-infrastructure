@@ -1,6 +1,6 @@
 # Native tool broker
 
-The local server supports two built-in fixture tools. Start with the [authenticated local profile](quickstart.md). GET `/api/v1/tools` for names, versions, effect classes, enablement and manifest digests. The worker accepts one tool declaration per fixture agent. Only a workflow step with a valid lease can invoke a handler. The catalog and run inspection endpoints are read-only.
+The local server supports two built-in fixture tools and opt-in [trusted read plugins](../examples/plugin/README.md). Start with the [authenticated local profile](quickstart.md). GET `/api/v1/tools` for names, versions, effect classes, enablement and manifest digests. The worker accepts one tool declaration per fixture agent. Only a workflow step with a valid lease can invoke a handler. The catalog and run inspection endpoints are read-only.
 
 - `read_notes` returns the bundled release notes to the checklist agent.
 - `mark_review` returns the same notes and records a local marker in SQL. It records the review invocation even if the subsequent model call fails. The marker has no external effect.
@@ -9,7 +9,7 @@ Start with `agentos serve --disable-fixture-tools` to deny both tools, including
 
 ## Example
 
-Publish this workflow as a new revision using the [workflow API](quickstart.md). Set `tool_revision` on the agent to the reviewed manifest digest to pin a specific version. Without an explicit pin the broker selects the built-in version at first reservation and retains its digest on subsequent attempts.
+Publish this workflow as a new revision using the [workflow API](quickstart.md). Set `tool_revision` on the agent to the reviewed manifest digest to pin a specific version. Plugins require an explicit pin. For an unpinned native tool the broker selects the built-in version at first reservation and retains its digest on subsequent attempts.
 
 ```json
 {
@@ -35,8 +35,8 @@ Submit the revision as a run. Inspect `GET /api/v1/runs/{run_id}/tools` for its 
 3. Invoke outside SQL with a two-second limit. Validate the bounded reply, recheck authorization and ownership, and atomically commit the receipt and optional marker. A successful step requires a reservation and any mandatory receipt. A retry after receipt commit uses the same operation ID, keeping a single marker.
 4. Cancellation and lease expiry cancel held work and mark outstanding dispatched work unknown. Stale workers cannot finalize a receipt or write a marker. Only these reviewed, retry-safe fixture operations are supported.
 
-The Model Gateway returns proposals to its caller. It has no route to invoke the broker. MCP, plugin handlers, arbitrary commands and external effects remain disabled in this profile.
+The Model Gateway returns proposals to its caller. It has no route to invoke the broker. MCP, arbitrary commands and external effects remain disabled in this profile.
 
 ## Verification
 
-Use `uv run --locked --all-packages pytest -m "mcp_tools and not requires_services"` and the [disposable PostgreSQL lane](../CONTRIBUTING.md). These tests cover native broker behavior. The marker also reserves a place for future MCP checks.
+Use `uv run --locked --all-packages pytest -m "mcp_tools and not requires_services"` and the [disposable PostgreSQL lane](../CONTRIBUTING.md). These tests cover native broker behavior and trusted plugin activation. They do not exercise MCP.
