@@ -31,7 +31,7 @@ from agentos_server.database import (
 )
 from agentos_server.diagnostics import emit
 from agentos_server.fixture import RELEASE_NOTES, ChecklistModel, StepFailure, evaluate
-from agentos_server.run_repository import RunRepository
+from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.scheduler import ACTIVE, RunKey, advance, now_ms
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -533,23 +533,18 @@ class ScheduleRepository:
         ).mappings()
         return [self._to_view(dict(row)) for row in rows]
 
-    async def get(self, schedule_id: str) -> ScheduleView | None:
-        row = (
-            (
-                await self._db.execute(
-                    select(workflow_schedules).where(
-                        workflow_schedules.c.workspace_id == self._workspace,
-                        workflow_schedules.c.id == schedule_id,
-                    )
-                )
-            )
-            .mappings()
-            .one_or_none()
+    async def get(self, schedule_id: str, *, lock: bool = False) -> ScheduleView | None:
+        query = select(workflow_schedules).where(
+            workflow_schedules.c.workspace_id == self._workspace,
+            workflow_schedules.c.id == schedule_id,
         )
+        if lock:
+            query = query.with_for_update()
+        row = (await self._db.execute(query)).mappings().one_or_none()
         return self._to_view(dict(row)) if row is not None else None
 
     async def set_status(self, schedule_id: str, target: ScheduleStatus) -> ScheduleView:
-        current = await self.get(schedule_id)
+        current = await self.get(schedule_id, lock=True)
         if current is None:
             raise RecoveryError("not_found", "Schedule not found", 404)
         if current.status in {"completed", "cancelled"}:
@@ -571,13 +566,13 @@ class ScheduleRepository:
         return updated
 
     async def trigger_now(self, schedule_id: str, actor_id: str) -> RunView:
-        current = await self.get(schedule_id)
+        current = await self.get(schedule_id, lock=True)
         if current is None:
             raise RecoveryError("not_found", "Schedule not found", 404)
         if current.status in {"completed", "cancelled"}:
             raise RecoveryError("schedule_terminal", "Schedule is already terminal", 409)
         next_count = current.run_count + 1
-        key = f"sched-manual-{schedule_id[:12]}-{next_count}"
+        key = f"schedule/{schedule_id}/{next_count}"
         run_view, _ = await RunRepository(self._db, self._workspace).admit(
             RunRequest(workflow_id=current.workflow_id, revision=current.revision),
             actor_id,
@@ -620,12 +615,26 @@ async def tick_schedules(db: AsyncConnection) -> list[str]:
         workspace = str(row["workspace_id"])
         schedule_id = str(row["id"])
         next_count = int(row["run_count"]) + 1
-        key = f"sched-{schedule_id[:16]}-{next_count}"
-        run_view, _ = await RunRepository(db, workspace).admit(
-            RunRequest(workflow_id=str(row["workflow_id"]), revision=str(row["revision"])),
-            str(row["actor_id"]),
-            key,
-        )
+        # Slash is excluded from external Idempotency-Key values.
+        key = f"schedule/{schedule_id}/{next_count}"
+        try:
+            run_view, _ = await RunRepository(db, workspace).admit(
+                RunRequest(workflow_id=str(row["workflow_id"]), revision=str(row["revision"])),
+                str(row["actor_id"]),
+                key,
+            )
+        except RunRejected as exc:
+            # Keep the slot available and let other tenants dispatch this tick.
+            update = workflow_schedules.update().where(
+                workflow_schedules.c.workspace_id == workspace,
+                workflow_schedules.c.id == schedule_id,
+            )
+            if exc.code == "queue_full":
+                await db.execute(update.values(next_run_at=now + 1000))
+            else:
+                await db.execute(update.values(status="paused"))
+                emit("schedule_paused")
+            continue
         max_runs = row["max_runs"]
         done = max_runs is not None and next_count >= int(max_runs)
         next_status: ScheduleStatus = "completed" if done else "active"
@@ -652,13 +661,15 @@ async def tick_schedules(db: AsyncConnection) -> list[str]:
     return dispatched
 
 
-async def schedule_loop(engine: AsyncEngine, stop: asyncio.Event) -> None:
+async def schedule_loop(engine: AsyncEngine, stop: asyncio.Event, wake: asyncio.Event) -> None:
     while not stop.is_set():
         delay = 0.5
         try:
             async with engine.begin() as db:
-                if await tick_schedules(db):
-                    delay = 0.05
+                dispatched = await tick_schedules(db)
+            if dispatched:
+                wake.set()
+                delay = 0.05
         except SQLAlchemyError:
             emit("database_unavailable")
             delay = 1.0

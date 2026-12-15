@@ -96,21 +96,28 @@ async def run_one(
     return True
 
 
-async def work_fixtures(engine: AsyncEngine, stop: asyncio.Event, registry: ToolRegistry) -> None:
+async def work_fixtures(
+    engine: AsyncEngine, stop: asyncio.Event, registry: ToolRegistry, wake: asyncio.Event
+) -> None:
     owner = uuid4().hex
     model = ChecklistModel()
     while not stop.is_set():
+        # Clear before scanning so a concurrent commit during the scan is not lost.
+        wake.clear()
+        signal = wake
         delay = 0.1
         try:
             if await run_one(engine, owner, model, registry):
                 delay = 0
         except* SQLAlchemyError:
             emit("database_unavailable")
+            signal = stop
             delay = 1
         if delay == 0:
             await asyncio.sleep(0)
             continue
         try:
-            await asyncio.wait_for(stop.wait(), timeout=delay)
+            # Polling still finds remote commits, due retries and expired leases.
+            await asyncio.wait_for(signal.wait(), timeout=delay)
         except TimeoutError:
             pass

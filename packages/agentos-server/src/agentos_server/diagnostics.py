@@ -6,7 +6,7 @@ from typing import Literal
 
 
 def emit(
-    event: Literal["server_starting", "request_failed", "database_unavailable"],
+    event: Literal["server_starting", "request_failed", "database_unavailable", "schedule_paused"],
     *,
     request_id: str | None = None,
     port: int | None = None,

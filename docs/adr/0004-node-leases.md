@@ -16,4 +16,6 @@ Each transition to a terminal run state is immutable. Cancellation and completio
 
 Lease lifetime is three seconds with one-second heartbeats and a ten-second step limit. Default run deadline is 300 seconds and the default attempt limit is three. Retry delays begin at 100 ms and double, bounded by the attempt limit. An expired lease creates a new attempt and preserves the old one. A dispatch consumes its reservation even on failure. Set budgets with room for retries. This conservative rule precludes overspending after an uncertain dispatch. Only deterministic in-process work is eligible for automatic reclamation.
 
-The scheduler supports the local release review, where the agent's only optional tool reads the bundled notes. Approval nodes deny by default. A successful collect join records an approval denial as data. It grants no authorization. External effects require their own operation ledger and approval infrastructure.
+Durable approval gates suspend a run and require a recorded decision before resuming. See [approvals and effects](../security/approvals.md). A collect join receiving a denied branch does not grant new authorization.
+
+The worker checks SQL after a local notification from the API or scheduler. Clear the notification before scanning and signal only after the admission transaction commits. A collapsed or lost notification can increase latency until the next idle scan. The database remains authoritative for claiming, ordering, expiry and duplicate prevention. See [measurements](../performance.md).

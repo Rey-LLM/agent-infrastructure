@@ -15,7 +15,10 @@ Every non-retry step completion records an immutable snapshot of all step states
 
 ## Recurring workflow schedules
 
-- `POST /api/v1/schedules` registers a named interval schedule pinned to a published workflow revision with optional `max_runs`.
+- `POST /api/v1/schedules` registers a named interval or five-field UTC cron schedule pinned to a published workflow revision with optional `max_runs`.
 - `GET /api/v1/schedules` and `GET /api/v1/schedules/{schedule_id}` inspect schedule state and `last_run_id`.
 - `POST /api/v1/schedules/{schedule_id}/pause`, `/resume`, and `/cancel` manage lifecycle transitions.
 - A background scheduler loop dispatches due active schedules idempotently under row locks.
+- `POST /api/v1/schedules/{schedule_id}/trigger` starts a manual run and consumes one slot even when paused. Tick, status change and manual trigger serialize on the same schedule. Two operators racing a final slot cannot both start a run. A terminal schedule rejects further triggers with 409.
+- If a workspace queue is full, a due tick defers that schedule for one second. Its run count is unchanged. Other schedules can proceed. Permanent admission errors pause the affected schedule. Review the pinned revision before resuming.
+- The same-process worker receives a wake-up after admission commits. It still scans SQL at idle intervals to find remote work and recover from missed signals. A notification carries no run data or authorization.

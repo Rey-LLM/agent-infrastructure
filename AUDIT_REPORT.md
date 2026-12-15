@@ -38,3 +38,9 @@ At 390 CSS pixels the original overview body measured 428 pixels. The browser te
 The original Compose service supplied PostgreSQL and JWT environment variables but launched a loopback SQLite process with no initialized profile. Its separate vector container was never selected. The hosted launcher had no CLI path for provisioning workspaces, accepted ignored local options, and used a readiness check that specifically required a workspace named `local`.
 
 The [hosted runbook](docs/deployment.md) now separates an explicit transactional migration job from the serving process. The disposable PostgreSQL test creates another empty database, provisions the same named workspace twice, launches the packaged CLI on a real loopback port and checks readiness, authenticated access and unknown tenant denial. JWT checks include short HS256 rejection and RSA public key verification. The Compose recipe removes the unused vector service, mounts a non-secret identity example and limits port publishing to loopback. Docker is unavailable here. YAML checks do not validate image construction, networking, volume permissions or runtime health.
+
+## Schedule concurrency and latency
+
+A full workspace queue raised `RunRejected("queue_full")` out of the scheduler task. The SQLite regression reproduced the exception before the fix. Due work now backs off without consuming a slot. Manual triggers and status updates now lock before reading the schedule. They share the recurring dispatch counter and an internal key namespace that HTTP callers cannot occupy. The race test runs two manual actors against one automatic tick for the last slot.
+
+The worker used an unconditional idle delay between scans. [Local measurements](docs/performance.md) show shorter submission-to-observation times with one client after signaling on commit. Four clients showed similar throughput and a higher measured p95. The current implementation retains one fixture worker and the original periodic scan.

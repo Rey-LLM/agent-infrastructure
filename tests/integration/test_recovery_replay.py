@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -292,3 +293,78 @@ async def test_fork_rechecks_predicates_and_replay_flags_missing_memory(engine):
         assert not result.deterministic and result.comparison == "incomplete"
         assert result.steps_replayed == 0
         assert [d.reason for d in result.diffs] == ["uncaptured_memory", "uncaptured_dependency"]
+
+
+@pytest.mark.asyncio
+async def test_saturated_schedule_defers_without_consuming_a_run(engine, monkeypatch):
+    key = await submit(engine)
+    monkeypatch.setattr("agentos_server.run_repository.QUEUE_LIMIT", 1)
+    async with engine.begin() as db:
+        schedules = ScheduleRepository(db, key.workspace)
+        runs = RunRepository(db, key.workspace)
+        original = await runs.get(key.run_id)
+        schedule = await schedules.create(
+            ScheduleCreate(
+                name="retry",
+                workflow_id="demo",
+                revision=original.revision,
+                interval_seconds=60,
+                max_runs=1,
+            ),
+            "owner",
+        )
+        due = workflow_schedules.update().where(workflow_schedules.c.id == schedule.id)
+        await db.execute(due.values(next_run_at=0))
+        assert await tick_schedules(db) == []
+        deferred = await schedules.get(schedule.id)
+        assert deferred.status == "active" and deferred.run_count == 0
+        assert deferred.next_run_at > 0 and deferred.last_run_id is None
+        await runs.cancel(key.run_id)
+        await db.execute(due.values(next_run_at=0))
+        (fired,) = await tick_schedules(db)
+        assert (await schedules.get(schedule.id)).status == "completed"
+        await runs.cancel(fired)
+
+
+@pytest.mark.asyncio
+async def test_automatic_and_manual_triggers_share_last_slot(engine):
+    key = await submit(engine)
+    async with engine.begin() as db:
+        repo = RunRepository(db, key.workspace)
+        original = await repo.get(key.run_id)
+        await repo.cancel(key.run_id)
+        schedule = await ScheduleRepository(db, key.workspace).create(
+            ScheduleCreate(
+                name="once",
+                workflow_id="demo",
+                revision=original.revision,
+                interval_seconds=60,
+                max_runs=1,
+            ),
+            "owner",
+        )
+        await db.execute(
+            workflow_schedules.update()
+            .where(workflow_schedules.c.id == schedule.id)
+            .values(next_run_at=0)
+        )
+
+    async def manual(actor):
+        try:
+            async with engine.begin() as db:
+                view = await ScheduleRepository(db, key.workspace).trigger_now(schedule.id, actor)
+                return [view.id]
+        except RecoveryError as exc:
+            assert exc.code == "schedule_terminal"
+            return []
+
+    async def automatic():
+        async with engine.begin() as db:
+            return await tick_schedules(db)
+
+    results = await asyncio.gather(manual("one"), automatic(), manual("two"))
+    (winner,) = [run for group in results for run in group]
+    async with engine.begin() as db:
+        final = await ScheduleRepository(db, key.workspace).get(schedule.id)
+        assert final.last_run_id == winner and final.status == "completed" and final.run_count == 1
+        await RunRepository(db, key.workspace).cancel(winner)

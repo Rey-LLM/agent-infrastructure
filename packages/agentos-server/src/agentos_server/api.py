@@ -259,6 +259,8 @@ def create_app(
     )
     index = Qdrant(qdrant_port) if qdrant_port else None
 
+    wake_worker = asyncio.Event()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
@@ -269,13 +271,14 @@ def create_app(
             if mcp_manager is not None:
                 await stack.enter_async_context(mcp_manager.run())
             tasks = await stack.enter_async_context(asyncio.TaskGroup())
-            tasks.create_task(work_fixtures(engine, stop, registry))
+            tasks.create_task(work_fixtures(engine, stop, registry, wake_worker))
             tasks.create_task(project_loop(engine, index, stop))
-            tasks.create_task(schedule_loop(engine, stop))
+            tasks.create_task(schedule_loop(engine, stop, wake_worker))
             try:
                 yield
             finally:
                 stop.set()
+                wake_worker.set()
 
     app = FastAPI(
         title="AgentOS",
@@ -589,6 +592,8 @@ def create_app(
         async with engine.begin() as connection:
             repo = RunRepository(connection, scope.workspace_id)
             view, created = await repo.admit(submission, scope.actor_id, keys[0])
+        if created:
+            wake_worker.set()
         response.status_code = 202 if created else 200
         response.headers["Location"] = f"/api/v1/runs/{view.id}"
         return view
@@ -752,9 +757,11 @@ def create_app(
     ) -> ApprovalRequestView:
         decision = await read_json(request, ApprovalDecision)
         async with engine.begin() as db:
-            return await ApprovalRepository(db, scope.workspace_id).decide(
+            result = await ApprovalRepository(db, scope.workspace_id).decide(
                 approval_id, scope.actor_id, decision
             )
+        wake_worker.set()
+        return result
 
     @app.get("/api/v1/artifacts", response_model=list[ArtifactView])
     async def list_artifacts(
@@ -925,6 +932,7 @@ def create_app(
             view = await CheckpointRepository(db, scope.workspace_id).fork(
                 checkpoint_id, scope.actor_id, keys[0]
             )
+        wake_worker.set()
         response.headers["Location"] = f"/api/v1/runs/{view.id}"
         return view
 
@@ -1005,6 +1013,7 @@ def create_app(
             view = await ScheduleRepository(db, scope.workspace_id).trigger_now(
                 schedule_id, scope.actor_id
             )
+        wake_worker.set()
         response.headers["Location"] = f"/api/v1/runs/{view.id}"
         return view
 

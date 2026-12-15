@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. Persistence safeguards shipped at `ab01331`. Checkpoint forks and replay corrections shipped at `1f6cd15`. The Chrome-tested dashboard shipped at `ad2ac5f`. This update covers hosted startup and PostgreSQL provisioning on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. Persistence safeguards shipped at `ab01331`. Checkpoint forks and replay corrections shipped at `1f6cd15`. The Chrome-tested dashboard shipped at `ad2ac5f`. Hosted startup and PostgreSQL provisioning shipped at `3316b8a`. This update covers schedule concurrency and worker wake-ups on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -29,12 +29,12 @@ Commands below ran locally on Windows x64 with CPython 3.12.16, SQLite 3.55.0, d
 
 | Gate | Result |
 | --- | --- |
-| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 148 passed, 43 deselected. Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
-| `python scripts/test_postgres.py --bin <pg17-bin>` with `AGENTOS_TEST_QDRANT_BIN=<qdrant>` | Exit 0, **42 passed** (149 deselected) against real disposable PostgreSQL 17 and real Qdrant. Covers storage migrations (`0011`), scheduler leases/crash recovery, 7 gateway budget/precision checks, 5 memory + live Qdrant outage/restart/reindex checks, 8 broker + plugin + MCP checks, durable approvals & artifacts, evals/traces, checkpoints/replay/cron schedules, hosted PostgreSQL multi-tenant RBAC isolation, repeatable fresh schema migration and real hosted HTTP startup. |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 150 passed, 45 deselected. Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
+| `python scripts/test_postgres.py --bin <pg17-bin>` with `AGENTOS_TEST_QDRANT_BIN=<qdrant>` | Exit 0, **44 passed** (151 deselected) against real disposable PostgreSQL 17 and real Qdrant. Covers storage migrations (`0011`), scheduler leases/crash recovery, 7 gateway budget/precision checks, 5 memory + live Qdrant outage/restart/reindex checks, 8 broker + plugin + MCP checks, durable approvals & artifacts, evals/traces, checkpoints/replay/cron schedules, hosted PostgreSQL multi-tenant RBAC isolation, repeatable fresh schema migration real hosted HTTP startup, schedule queue deferral and final slot contention. |
 | `ruff check .`, `ruff format --check .`, `mypy packages`, `node --check .../app.js`, `git diff --check` | Exit 0. Formatting verified, strict mypy covered 59 source files with 0 errors; UI JS syntax verified. |
-| `npm test --prefix tests/browser -- --repeat-each=2` | Both local Chrome 158 runs passed on Windows with Node 26.15 and Playwright 1.66.0. See [browser verification](docs/dashboard.md) for the disposable profile and coverage. |
+| `npm test --prefix tests/browser -- --repeat-each=2` | Both local Chrome 158 runs and a fresh npm install plus browser rerun after scheduler changes passed on Windows with Node 26.15 and Playwright 1.66.0. See [browser verification](docs/dashboard.md) for the disposable profile and coverage. |
 | Isolated `v0.1.0rc1` wheel build and [plugin smoke procedure](examples/plugin/README.md) | Exit 0. Built `agentos-client==0.1.0rc1`, `agentos-server==0.1.0rc1`, and `agentos-example-notes==1.0.0`, installed into a fresh venv away from the checkout, verified `agentos --version` (`0.1.0rc1`), initialized schema `0011_schedule_cron_and_indexes`, and passed plugin activation + deactivation denial checks. |
 
 ## Open gates and next task
 
-Next profile the release-review scheduler using a fresh SQLite database. Verify the [Compose evaluation recipe](docs/deployment.md) on a machine with Docker. Configuration parsing passed here. Remaining gates include authorized provider smoke, implementing and verifying actual sandbox execution, and Linux/macOS compatibility. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Next complete contributor and release documentation. [Benchmark results](docs/performance.md) measure the scheduler change on fresh SQLite databases. Verify the [Compose evaluation recipe](docs/deployment.md) on a machine with Docker. Configuration parsing passed here. Remaining gates include authorized provider smoke, implementing and verifying actual sandbox execution, and Linux/macOS compatibility. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
