@@ -28,7 +28,7 @@ Two deterministic agents compare bundled release notes against the same checklis
 
 ## Model Gateway
 
-The [gateway](docs/model-gateway.md) accepts bounded, authenticated generation requests, selects an operator-approved candidate, checks context capacity and reserves a workspace budget before dispatching through the egress transport. The transport uses aiohttp for streaming, request timeouts and custom DNS resolution at connect time. The provider decoders validate final proposals. The SQL ledger retains sanitized attempt metadata. The fixture scheduler remains isolated from provider egress.
+The [gateway](docs/model-gateway.md) accepts bounded, authenticated generation requests, selects an operator-approved candidate, checks context capacity and reserves a workspace budget before dispatching through the egress transport. The transport uses aiohttp for streaming, request timeouts and custom DNS resolution at connect time. The provider decoders validate final proposals. The SQL ledger retains sanitized attempt metadata. Authenticated clients can inspect declared route capabilities and current workspace budget totals. Admission recomputes these totals under the workspace lock. The fixture scheduler remains isolated from provider egress.
 
 ## Memory and state
 

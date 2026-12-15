@@ -5,7 +5,7 @@ import re
 from typing import Annotated, Self
 from urllib.parse import urlsplit
 
-from agentos.models import DataClass, Family, StrictInput
+from agentos.models import DataClass, Family, ModelCapability, ModelRoute, StrictInput
 from agentos.workflows import ResourceId
 from pydantic import Field, model_validator
 
@@ -16,6 +16,13 @@ DEFAULTS = {
     "anthropic": "https://api.anthropic.com/v1/messages",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
     "ollama": "http://127.0.0.1:11434/api/chat",
+}
+PROTOCOLS = {
+    "openai": "v1/responses",
+    "anthropic": "v1/messages (2023-06-01)",
+    "gemini": "v1beta/generateContent",
+    "ollama": "api/chat",
+    "compatible": "chat/completions",
 }
 Rate = Annotated[int, Field(ge=0, le=1_000_000_000)]
 
@@ -47,6 +54,22 @@ class Provider(StrictInput):
     tools: bool = False
     structured: bool = False
     streaming: bool = True
+
+    def capability(self, name: str) -> ModelCapability:
+        return ModelCapability(
+            provider=name,
+            model=self.model,
+            family=self.family,
+            protocol=PROTOCOLS[self.family],
+            local=self.local,
+            context_tokens=self.context_tokens,
+            streaming=self.streaming,
+            tools=self.tools,
+            structured=self.structured,
+            price_version=self.price.version if self.price else None,
+            input_nanos=self.price.input_nanos if self.price else None,
+            output_nanos=self.price.output_nanos if self.price else None,
+        )
 
     @property
     def local(self) -> bool:
@@ -114,6 +137,19 @@ class GatewayConfig(StrictInput):
     max_calls: Annotated[int, Field(ge=1, le=100000)]
     max_tokens: Annotated[int, Field(ge=1, le=10**10)]
     max_cost_nanos: Annotated[int, Field(ge=0, le=10**15)] | None = None
+
+    def catalog(self) -> list[ModelRoute]:
+        return [
+            ModelRoute(
+                name=name,
+                classification=route.classification,
+                timeout_seconds=route.timeout_seconds,
+                candidates=tuple(
+                    self.providers[alias].capability(alias) for alias in route.candidates
+                ),
+            )
+            for name, route in sorted(self.routes.items())
+        ]
 
     @model_validator(mode="after")
     def validate_routes(self) -> Self:

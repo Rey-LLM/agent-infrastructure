@@ -119,3 +119,37 @@ class UsageAttempt(BaseModel):
     charged_tokens: int
     charged_nanos: int | None
     elapsed_ms: int | None
+
+
+class ModelCapability(StrictInput):
+    provider: ResourceId
+    family: Family
+    model: str
+    protocol: str
+    local: bool
+    context_tokens: int
+    streaming: bool
+    tools: bool
+    structured: bool
+    price_version: ResourceId | None
+    input_nanos: int | None
+    output_nanos: int | None
+
+
+class ModelRoute(StrictInput):
+    name: ResourceId
+    classification: DataClass
+    timeout_seconds: int
+    candidates: tuple[ModelCapability, ...]
+
+
+class BudgetSnapshot(StrictInput):
+    charged_calls: int
+    charged_tokens: int
+    charged_nanos: int | None
+    reserved_calls: int
+    unknown_calls: int
+    remaining_calls: int
+    remaining_tokens: int
+    remaining_nanos: int | None
+    cost_capped: bool

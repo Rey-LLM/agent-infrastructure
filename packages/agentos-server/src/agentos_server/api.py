@@ -21,7 +21,14 @@ from agentos.memory import (
     StatePatch,
     StateRevision,
 )
-from agentos.models import ModelEvent, ModelRequest, ModelResult, UsageAttempt
+from agentos.models import (
+    BudgetSnapshot,
+    ModelEvent,
+    ModelRequest,
+    ModelResult,
+    ModelRoute,
+    UsageAttempt,
+)
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.tools import ToolManifest, ToolOperation
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
@@ -46,7 +53,7 @@ from agentos_server.plugins import activate
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.providers.config import GatewayConfig, ProviderError
 from agentos_server.providers.gateway import ModelGateway
-from agentos_server.providers.ledger import inspect_usage
+from agentos_server.providers.ledger import budget_snapshot, inspect_usage
 from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.scheduler import RunKey
 from agentos_server.vector import Qdrant, project_loop, retrieve
@@ -684,6 +691,19 @@ def create_app(
             return document
 
         app.openapi = gateway_openapi  # type: ignore[method-assign]
+
+        @app.get("/api/v1/models/routes")
+        async def model_routes(
+            scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        ) -> list[ModelRoute]:
+            return gateway.config.catalog()
+
+        @app.get("/api/v1/models/budget")
+        async def model_budget(
+            scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        ) -> BudgetSnapshot:
+            async with engine.connect() as db:
+                return await budget_snapshot(db, scope.workspace_id, gateway.config)
 
         @app.get("/api/v1/models/usage/{request_id}", response_model=list[UsageAttempt])
         async def usage_history(

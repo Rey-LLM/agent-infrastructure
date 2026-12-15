@@ -4,7 +4,7 @@
 | --- | --- |
 | Implemented | Local profile initialization and diagnosis, portable migrations, loopback HTTP, authenticated workflow publishing and run admission, and an offline two-agent release-review CLI demo with persisted events. The disposable PostgreSQL lane verifies storage behavior. |
 | Implemented | Phase 2 per-node fixture execution, conditional branches, join policies, cancellation, bounded retries, fenced claims, and worker recovery on both databases. |
-| Implemented | Phase 3 model endpoints with native and compatible protocols, stream normalization, tool proposals and results, ordered fallback, and SQL budget accounting. Local wire tests cover all five families. |
+| Implemented | Phase 3 model endpoints with native and compatible protocols, stream normalization, tool proposals and results, ordered fallback, route capability inspection and SQL budget accounting with workspace snapshots. Local wire tests cover all five families. |
 | Implemented | Phase 4 private session revisions, persistent memory with TTL and revocation, fixture and gateway context, lexical retrieval and optional Qdrant projection with deterministic word vectors. |
 | Implemented | Phase 5 native broker, versioned manifests and optional schema pins, held operations, fenced receipts, local reads and deduplicated fixture markers. |
 | Implemented | Phase 5 explicitly activated trusted Python entry points for read-only fixture tools. The installed sample exercises invocation, pinning and deactivation. |

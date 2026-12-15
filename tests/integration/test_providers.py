@@ -15,6 +15,7 @@ from agentos.models import Continuation, ModelRequest, ObjectSpec, ToolExchange,
 from agentos_server.database import model_attempts, workspaces
 from agentos_server.providers.config import GatewayConfig, Provider, ProviderError, public_address
 from agentos_server.providers.gateway import Breaker, ModelGateway
+from agentos_server.providers.ledger import budget_snapshot
 from agentos_server.providers.requests import build_request
 from agentos_server.providers.responses import Decoder
 from agentos_server.providers.transport import credentials, decode
@@ -430,6 +431,13 @@ def test_real_loopback_gateway(tmp_path):
             with server(profile, tmp_path / "log", "--enable-gateway") as port:
                 assert request(port, "POST", path, {}, body)[0] == 401
                 assert path in get(port, "/api/v1/openapi.json")[2]["paths"]
+                for view in ["/api/v1/models/routes", "/api/v1/models/budget"]:
+                    assert get(port, view)[0] == 401
+                routes = get(port, "/api/v1/models/routes", auth)[2]
+                assert routes[0]["name"] == "review"
+                assert [p["provider"] for p in routes[0]["candidates"]] == ["first", "second"]
+                assert endpoint not in str(routes) and "secret_env" not in str(routes)
+                assert get(port, "/api/v1/models/budget", auth)[2]["charged_calls"] == 0
                 status, headers, result = request(port, "POST", path, auth, body)
                 usage_path = "/api/v1/models/usage/" + headers["x-request-id"]
                 assert get(port, usage_path)[0] == 401
@@ -437,6 +445,10 @@ def test_real_loopback_gateway(tmp_path):
                 assert len(history_rows) == 2
                 assert sorted(row["charged_tokens"] for row in history_rows) == [0, 5]
                 assert status == 200 and result["text"] == "result"
+                snapshot = get(port, "/api/v1/models/budget", auth)[2]
+                assert snapshot["remaining_calls"] == 8
+                assert snapshot["remaining_tokens"] == 19995
+                assert snapshot["charged_nanos"] == 12 and snapshot["remaining_nanos"] == 99988
                 with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
                     client.request("POST", "/api/v1/models/stream", body, auth)
                     response = client.getresponse()
@@ -619,3 +631,80 @@ async def test_configured_live_smoke(tmp_path):
         )
         result = await gateway.generate("local", message, uuid4().hex)
         assert result.text
+
+
+def test_route_catalog_hides_operator_configuration():
+    settings = config().model_dump(mode="json")
+    settings["providers"]["first"].update(
+        endpoint="https://private.example.org/account/v1/chat/completions",
+        secret_env="AGENTOS_KEY_CUSTOM",
+        price=None,
+    )
+    settings["routes"]["review"].update(classification="public", candidates=["first", "first"])
+    (route,) = GatewayConfig.model_validate_json(json.dumps(settings)).catalog()
+    assert "private.example.org" not in route.model_dump_json()
+    assert "AGENTOS_KEY_CUSTOM" not in route.model_dump_json()
+    assert route.candidates[0] == route.candidates[1]
+    assert not route.candidates[0].local and route.candidates[0].price_version is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_budget_during_dispatch_and_inconsistent_usage(engine, workspace):
+    settings = config()
+
+    async def broken(*args):
+        async with engine.connect() as db:
+            held = await budget_snapshot(db, workspace, settings)
+            other = await budget_snapshot(db, uuid4().hex, settings)
+        assert held.reserved_calls == 1 and held.charged_tokens == 4096
+        assert held.charged_nanos == 4096 * 2 + 32 * 3
+        assert other.charged_calls == 0 and other.remaining_nanos == settings.max_cost_nanos
+        yield chat_delta("part", "stop") | {"usage": {"prompt_tokens": 5, "completion_tokens": 3}}
+        yield {"choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+
+    gateway = ModelGateway(engine, settings, broken)
+    with pytest.raises(ProviderError, match="invalid_usage"):
+        async for _ in gateway.stream(workspace, PROMPT, uuid4().hex):
+            pass
+    async with engine.connect() as db:
+        balance = await budget_snapshot(db, workspace, settings)
+    assert balance.unknown_calls == 1 and not balance.reserved_calls
+    assert balance.remaining_calls == settings.max_calls - 1
+    assert balance.charged_tokens == 4096 and balance.charged_nanos == 8288
+
+
+@pytest.mark.asyncio
+async def test_budget_integer_precision_and_unpriced_history(engine, workspace):
+    settings = config(max_cost_nanos=None)
+
+    async def ok(*args):
+        yield chat_response()
+
+    gateway = ModelGateway(engine, settings, ok)
+    await gateway.generate(workspace, PROMPT, uuid4().hex)
+    async with engine.begin() as db:
+        query = model_attempts.update().where(model_attempts.c.workspace_id == workspace)
+        await db.execute(query.values(charged_nanos=15_123_456_789_123_987))
+        balance = await budget_snapshot(db, workspace, settings)
+        assert balance.charged_nanos == 15_123_456_789_123_987
+        assert not balance.cost_capped and balance.remaining_nanos is None
+        await db.execute(query.values(charged_nanos=None))
+        balance = await budget_snapshot(db, workspace, config())
+        assert balance.cost_capped and balance.remaining_nanos is None
+        assert balance.charged_nanos is None
+    with pytest.raises(ProviderError, match="budget_exhausted"):
+        await ModelGateway(engine, config(), ok).generate(workspace, PROMPT, uuid4().hex)
+    assert len(await history(engine, workspace)) == 1
+
+
+def test_usage_counts_are_consistent():
+    decoder = Decoder("compatible", True)
+    with pytest.raises(ProviderError, match="invalid_usage"):
+        decoder.consume(
+            chat_delta("text", "stop")
+            | {"usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 4}}
+        )
+    decoder = Decoder("anthropic", True)
+    decoder.counts(16, 2)
+    with pytest.raises(ProviderError, match="invalid_usage"):
+        decoder.counts(None, 1)

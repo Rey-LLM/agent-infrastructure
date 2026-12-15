@@ -38,6 +38,14 @@ Invoke-RestMethod "$base/usage/$requestId" -Headers $headers
 Remove-Variable headers
 ```
 
+## Inspect a route and its budget
+
+With the gateway enabled, authenticated GET `/api/v1/models/routes` returns each route's classification, deadline and ordered candidates, including any repeated candidates. Each candidate reports its alias, configured model, wire protocol, locality, feature flags, context size and optional price revision and rates. Endpoint URLs and credential references stay private. This catalog describes operator configuration. It does not contact providers or establish live availability.
+
+GET `/api/v1/models/budget` reports charged and remaining calls, tokens and nanodollars for the current workspace. Charges include in-flight holds (`reserved_calls`) and unsettled usage (`unknown_calls`). A crashed worker can leave a reservation outstanding. A null `charged_nanos` means at least one historical attempt lacks pricing. A null `remaining_nanos` with `cost_capped: false` means no monetary cap is active. With a cap, an unknown balance blocks new charges. Calls and tokens remain limited independently.
+
+The snapshot can change immediately under concurrency. Dispatch makes the same check under the workspace lock. For example, an otherwise empty 10,000-token budget admits two concurrent 4096-token window reservations. A third must wait for settlement or receive `budget_exhausted`.
+
 ## Provider capability matrix
 
 These are supported wire shapes exercised by local HTTP fixtures and parser tests. Individual deployed models may implement fewer capabilities. Configure `streaming` (default true), `tools` and `structured` (default false) for each model. Live provider smoke results are pending.
@@ -79,7 +87,7 @@ The portable schema subset supports required string, number, integer and boolean
 - Each route specifies up to four ordered attempts, including repeated names for explicit retries, and a shared time limit of 1–120 seconds. Only connection failures and explicit 429/503 rejections permit another attempt before visible output. Authorization failures, refusals, timeouts, partial delivery, and tool proposals end the route. Three retryable failures open a per-process circuit for 30 seconds. One probe tests recovery.
 - The planner estimates the UTF-8 byte length of the native request plus 64 tokens and reserves output space. Required input must fit as a whole. Estimation can reject requests a model-specific tokenizer could fit.
 - Limits are cumulative per workspace in the current database. Every attempted dispatch consumes a call. Under the workspace lock the ledger holds the full model window in tokens, plus the configured worst-case input and requested output cost. The two unit prices are integer billionths of a US dollar per token. Version them explicitly. A monetary cap requires priced attempts, including earlier ledger rows. Missing pricing yields an unknown cost when no cap is configured.
-- Provider usage settles the hold. Missing usage and uncertain dispatch retain it. The result contains decimal-string USD at the supplied rates. This is a local estimate and relies on provider-reported counts, declared context size, and accurate operator pricing. Use the response request ID to inspect charged tokens and nanodollars. Closing an interrupted client connection cannot erase a committed reservation.
+- Provider usage settles the hold. Missing usage and uncertain dispatch retain it. Regressing cumulative counts, repeated final usage or an inconsistent Chat Completions token total cause an error and retain the hold. The result contains decimal-string USD at the supplied rates. This is a local estimate and relies on provider-reported counts, declared context size, and accurate operator pricing. Use the response request ID to inspect charged tokens and nanodollars. Closing an interrupted client connection cannot erase a committed reservation.
 
 ## Verification
 

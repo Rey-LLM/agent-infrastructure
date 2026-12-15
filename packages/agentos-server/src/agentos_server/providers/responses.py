@@ -43,13 +43,18 @@ class Decoder:
         self.stream = stream
         self.text = ""
         self.complete = False
+        self.stop_reason = ""
         self.proposals: dict[int, Proposal] = {}
         self.inputs: int | None = None
         self.outputs: int | None = None
 
     def counts(self, inputs: Any, outputs: Any) -> None:
-        for value in (inputs, outputs):
-            if value is not None and (type(value) is not int or not 0 <= value <= 100_000_000):
+        for value, prior in ((inputs, self.inputs), (outputs, self.outputs)):
+            if value is not None and (
+                type(value) is not int
+                or not 0 <= value <= 100_000_000
+                or (prior is not None and value < prior)
+            ):
                 raise ProviderError("invalid_usage")
         if inputs is not None:
             self.inputs = inputs
@@ -220,7 +225,13 @@ class Decoder:
 
     def chat(self, f: dict[str, Any]) -> str:
         usage = f.get("usage") or {}
-        self.counts(usage.get("prompt_tokens"), usage.get("completion_tokens"))
+        inputs, outputs = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if self.complete and (self.inputs is not None or self.outputs is not None):
+            raise ProviderError("invalid_usage")
+        self.counts(inputs, outputs)
+        if usage.get("total_tokens") is not None and inputs is not None and outputs is not None:
+            if type(usage["total_tokens"]) is not int or usage["total_tokens"] != inputs + outputs:
+                raise ProviderError("invalid_usage")
         choices = f["choices"]
         if not choices and usage:
             return ""

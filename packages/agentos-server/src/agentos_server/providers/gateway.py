@@ -128,7 +128,16 @@ class ModelGateway:
                     breaker.record(error)
                     # A cancelled client or process crash leaves the reservation held.
                     incoming, outgoing = decoder.inputs, decoder.outputs
-                    if error and not decoder.complete:
+                    if error and (
+                        not decoder.complete
+                        or error.code
+                        in (
+                            "invalid_usage",
+                            "duplicate_completion",
+                            "malformed_response",
+                            "truncated_stream",
+                        )
+                    ):
                         incoming, outgoing = None, None
                     usage = await settle(
                         self.engine,

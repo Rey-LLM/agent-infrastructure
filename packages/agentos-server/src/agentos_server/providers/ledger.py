@@ -3,14 +3,46 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from agentos.models import ModelRequest, UsageAttempt, UsageReport
+from agentos.models import BudgetSnapshot, ModelRequest, UsageAttempt, UsageReport
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from agentos_server.database import model_attempts as ledger
 from agentos_server.database import workspaces
 from agentos_server.providers.config import GatewayConfig, Provider, ProviderError
 from agentos_server.scheduler import now_ms
+
+
+async def budget_snapshot(db: AsyncConnection, scope: str, config: GatewayConfig) -> BudgetSnapshot:
+    # Split whole dollars from the remainder so SQLite never sums large nanodollar
+    # charges into a signed 64-bit accumulator beyond its range.
+    unit = 1_000_000_000
+    total = await db.execute(
+        select(
+            func.count(ledger.c.id),
+            func.sum(ledger.c.charged_tokens),
+            func.sum(ledger.c.charged_nanos // unit),
+            func.sum(ledger.c.charged_nanos % unit),
+            func.count(ledger.c.charged_nanos),
+            func.count().filter(ledger.c.state == "reserved"),
+            func.count().filter(ledger.c.state == "unknown"),
+        ).where(ledger.c.workspace_id == scope)
+    )
+    calls, used, whole, remainder, priced, reserved, unknown = total.one()
+    tokens = int(used or 0)
+    amount = int(whole or 0) * unit + int(remainder or 0) if priced == calls else None
+    cap = config.max_cost_nanos
+    return BudgetSnapshot(
+        charged_calls=calls,
+        charged_tokens=tokens,
+        charged_nanos=amount,
+        reserved_calls=reserved,
+        unknown_calls=unknown,
+        remaining_calls=max(0, config.max_calls - calls),
+        remaining_tokens=max(0, config.max_tokens - tokens),
+        remaining_nanos=None if cap is None or amount is None else max(0, cap - amount),
+        cost_capped=cap is not None,
+    )
 
 
 async def reserve(
@@ -35,19 +67,11 @@ async def reserve(
         )
         if locked is None:
             raise ProviderError("workspace_denied")
-        total = await db.execute(
-            select(
-                func.count(ledger.c.id),
-                func.sum(ledger.c.charged_tokens),
-                func.sum(ledger.c.charged_nanos),
-                func.count(ledger.c.charged_nanos),
-            ).where(ledger.c.workspace_id == scope)
-        )
-        calls, used, spent, priced = total.one()
-        if calls >= config.max_calls or int(used or 0) + tokens > config.max_tokens:
+        balance = await budget_snapshot(db, scope, config)
+        if not balance.remaining_calls or tokens > balance.remaining_tokens:
             raise ProviderError("budget_exhausted")
-        if config.max_cost_nanos is not None and (
-            calls != priced or int(spent or 0) + (amount or 0) > config.max_cost_nanos
+        if balance.cost_capped and (
+            balance.remaining_nanos is None or amount is None or amount > balance.remaining_nanos
         ):
             raise ProviderError("budget_exhausted")
         attempt = uuid4().hex
