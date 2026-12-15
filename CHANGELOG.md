@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restrict CLI token discovery to the local IPv4 loopback root. For hosted use, supply a short-lived credential with `--token-stdin`. The SDK rejects sending tokens over remote plain HTTP.
 - Signal workers after committed submissions and approvals, preserve polling recovery, serialize schedule changes and defer full queues. Added a [reproducible local benchmark](docs/performance.md).
 - Add explicit PostgreSQL workspace provisioning, reject unconfigured hosted verification keys and unknown tenant claims, and align Compose with the hosted CLI. Hosted serving now requires a fixed port and rejects local-only switches. HS256 keys require at least 32 bytes. See [deployment](docs/deployment.md) before upgrading.
 - Load the active dashboard panel on demand, clear token fields, follow submissions, show attempt timelines and incomplete replay reasons, and confirm live forks. Added a local Chrome workflow test and real screenshots.

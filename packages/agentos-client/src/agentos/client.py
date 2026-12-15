@@ -92,6 +92,11 @@ class AgentOSClient:
             or parts.fragment
         ):
             raise ValueError("base_url must not contain credentials, query, or fragment")
+        if token is not None:
+            if not token or not token.isascii() or not token.isprintable() or " " in token:
+                raise ValueError("Invalid bearer credential")
+            if parts.scheme == "http" and parts.hostname not in {"127.0.0.1", "::1"}:
+                raise ValueError("Bearer credentials require HTTPS outside numeric loopback")
         self._scheme = parts.scheme
         self._host = parts.hostname
         self._port = parts.port or (443 if parts.scheme == "https" else 80)

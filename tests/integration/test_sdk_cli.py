@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import secrets
+import shutil
+import subprocess
+import sys
 from importlib.metadata import requires
 from pathlib import Path
 
 import pytest
 from agentos import AgentOSClient, AgentOSError, AsyncAgentOSClient
+from agentos.cli import _build_remote_parser, _client_from_args, main
 from agentos.memory import MemoryQuery, MemoryWrite, StatePatch
 from agentos.observability import EvalSuiteRequest
 from agentos.recovery import ScheduleCreate
@@ -40,6 +47,21 @@ async def test_sync_async_sdk_and_cli_end_to_end(tmp_path: Path) -> None:
         assert (await async_client.ready()).status == "ready"
         assert client.get_workspace().id == "local"
         assert client.sandbox_status().available is False
+
+        # Supply a token over a pipe without adding it to arguments or output.
+        executable = shutil.which("agentos")
+        assert executable is not None
+        credential = (profile / "local.token").read_text().strip()
+        piped = await asyncio.to_thread(
+            subprocess.run,
+            [executable, "runs", "list", "--url", f"http://127.0.0.1:{port}", "--token-stdin"],
+            input=credential + "\n",
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        assert piped.returncode == 0 and json.loads(piped.stdout) == []
+        assert credential not in piped.stdout + piped.stderr
 
         # RFC 9457 structured error handling.
         with pytest.raises(AgentOSError) as err:
@@ -119,3 +141,44 @@ async def test_sync_async_sdk_and_cli_end_to_end(tmp_path: Path) -> None:
         assert len(arts) == 1
         met = json.loads(cli("metrics", *conn).stdout)
         assert met["runs_total"] >= 2 and met["artifacts_total"] == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://host.example.invalid",
+        "http://localhost:8765",
+        "https://127.0.0.1",
+        "http://127.0.0.1:8765/other",
+        "http://127.0.0.1.example.invalid",
+        "http://127.0.0.1@host.example.invalid",
+    ],
+)
+def test_cli_does_not_read_local_credentials_for_alternate_origins(url, monkeypatch, tmp_path):
+    parser = _build_remote_parser()
+    args = parser.parse_args(["runs", "list", "--url", url, "--data-dir", str(tmp_path)])
+    (tmp_path / "local.token").write_text(secrets.token_urlsafe())
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("CLI attempted local token discovery for an alternate URL")
+
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    with pytest.raises(ValueError, match="Local token lookup"):
+        _client_from_args(args)
+
+
+def test_cli_explicit_credentials_and_transport(monkeypatch, capsys):
+    parser = _build_remote_parser()
+    api = "https://host.example.invalid"
+    args = parser.parse_args(["runs", "list", "--url", api, "--token-stdin"])
+    token = secrets.token_urlsafe()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+    client = _client_from_args(args)
+    assert client._token == token
+    with pytest.raises(ValueError, match="HTTPS"):
+        AgentOSClient("http://host.example.invalid", token=token)
+    with pytest.raises(ValueError, match="Invalid bearer"):
+        AgentOSClient(api, token=token + "\r")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert main(["runs", "list", "--url", api, "--token-stdin"]) == 5
+    assert token not in capsys.readouterr().err

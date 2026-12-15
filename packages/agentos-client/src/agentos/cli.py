@@ -9,8 +9,9 @@ from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from agentos.client import AgentOSClient, AgentOSError
 from agentos.memory import MemoryQuery, MemoryWrite, StatePatch
@@ -24,17 +25,46 @@ LOCAL_COMMANDS = {"init", "doctor", "db", "serve", "demo", "mcp-serve"}
 
 def _add_conn_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--url", default="http://127.0.0.1:8765", help="AgentOS API base URL")
-    parser.add_argument("--data-dir", type=Path, help="Local profile directory for token lookup")
-    parser.add_argument("--token", help="Explicit bearer token")
+    credentials = parser.add_mutually_exclusive_group()
+    credentials.add_argument("--data-dir", type=Path, help="Local token directory (127.0.0.1 only)")
+    credentials.add_argument(
+        "--token-stdin", action="store_true", help="Read a bearer token from standard input"
+    )
+    credentials.add_argument(
+        "--token", help="Explicit token, visible in process listings. Prefer --token-stdin."
+    )
 
 
 def _client_from_args(args: argparse.Namespace) -> AgentOSClient:
     token: str | None = args.token
-    if token is None:
+    parts = urlsplit(args.url)
+    local = (
+        parts.scheme == "http"
+        and parts.hostname == "127.0.0.1"
+        and parts.path in {"", "/"}
+        and not parts.query
+        and not parts.fragment
+        and parts.username is None
+        and parts.password is None
+    )
+    if args.token_stdin:
+        token = sys.stdin.readline(4098).strip()
+        if not token or len(token) > 4096:
+            raise ValueError("Supply one bearer token on standard input.")
+    elif token is None and not local:
+        raise ValueError(
+            "Local token lookup is limited to http://127.0.0.1. Use --token-stdin for hosted."
+        )
+    elif token is None:
         directory = Path.home() / ".agentos" if args.data_dir is None else args.data_dir
         token_path = directory / "local.token"
-        if token_path.is_file():
-            token = token_path.read_text(encoding="ascii").strip()
+        if not token_path.is_file():
+            raise ValueError(
+                "Local token missing. Run agentos init or select the correct --data-dir."
+            )
+        token = token_path.read_text(encoding="ascii").strip()
+        if not token:
+            raise ValueError("Local token file is empty.")
     return AgentOSClient(args.url, token=token)
 
 
@@ -56,12 +86,22 @@ def _dump(obj: Any) -> None:
 
 
 def _build_remote_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agentos", description="AgentOS command line")
+    parser = argparse.ArgumentParser(
+        prog="agentos",
+        description="Run and inspect durable AgentOS workflows",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--version", action="version", version=version("agentos-client"))
     parser.epilog = (
-        "Local commands: init, doctor, db migrate|backup|restore, serve, demo, mcp-serve. "
-        "API commands: workflows, runs, tools, mcp, approvals, artifacts, memory, state, "
-        "evals, traces, metrics, schedules, sandbox, models."
+        "First local run (requires the matching agentos-server)\n"
+        "  agentos init\n"
+        "  agentos doctor\n"
+        "  agentos demo --json\n"
+        "  agentos serve --enable-ui\n\n"
+        "Use the same --data-dir for each command if you change the profile.\n"
+        "Use agentos db --help for migrations and backups or agentos mcp-serve --help for stdio.\n"
+        "With the server running, try agentos runs list. Hosted APIs require --token-stdin\n"
+        "or an explicit token. Use HTTPS for remote connections."
     )
     sub = parser.add_subparsers(dest="group")
 
@@ -433,6 +473,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = parser.parse_args(args)
     try:
         return _dispatch_remote(parsed)
+    except ValidationError:
+        print(
+            "Invalid request or response data. Check the schema and field types.", file=sys.stderr
+        )
+        return FAILURE
     except (AgentOSError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return FAILURE
