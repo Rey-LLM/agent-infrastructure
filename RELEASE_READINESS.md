@@ -21,7 +21,7 @@ The Windows baseline reproduced 139 offline tests and 37 local service tests. Th
 | **Phase 7: Evaluations, tracing & analytics** | Offline evaluation harness with baseline/candidate regression diff, automatic sanitized step/tool/eval/guard spans, OTLP JSON export, batched SQL workspace metrics | Verified (SQLite + PG17) | `test_observability.py`, `test_hardening_security.py` |
 | **Phase 8: Checkpoints, offline replay & scheduling** | Step-level checkpoints, idempotent fork/resume, zero-side-effect deterministic replay with status & finding diffs, interval and 5-field UTC cron schedules + manual trigger | Verified (SQLite + PG17) | `test_recovery_replay.py`, `test_hardening_security.py` |
 | **Phase 9: Zero-server-dep SDK & expanded CLI** | Sync `AgentOSClient` & async `AsyncAgentOSClient` with full v1 API parity, context managers, GET retry, and complete remote CLI subcommands; sole dependency is `pydantic` | Verified | `test_sdk_cli.py`, `test_hardening_security.py`, wheel metadata check |
-| **Phase 10: Local Web Dashboard & Visual DAG Studio** | Opt-in `--enable-ui` SPA at `/ui`, zero external CDNs, strict CSP (`script-src 'self'; style-src 'self'; frame-ancestors 'none'`), drag-and-drop SVG DAG editor, Node Inspector, preset templates, workflow library, live execution DAG, trace waterfall + OTLP download, approvals, evals, gateway, schedules, memory, sandbox tester | Verified (HTTP, CSP, JS syntax) | `test_ui.py`, `node --check app.js` |
+| **Phase 10: Local Web Dashboard & Visual DAG Studio** | Opt-in `--enable-ui` SPA at `/ui`, zero external CDNs, strict CSP (`script-src 'self'; style-src 'self'; frame-ancestors 'none'`), drag-and-drop SVG DAG editor, Node Inspector, preset templates, workflow library, live execution DAG, trace waterfall + OTLP download, approvals, evals, gateway, schedules, memory, sandbox tester | Verified locally (HTTP, CSP, Chrome 158) | `test_ui.py`, `tests/browser/dashboard.spec.cjs` |
 | **Phase 11: Hosted JWT/RBAC, backups & deployment** | Hosted mode (`--profile hosted --hosted-config` + PostgreSQL `AGENTOS_DATABASE_URL`), HS256/RS256 JWT verification, RBAC (`viewer`/`operator`/`admin`), multi-tenant PG17 isolation, atomic `agentos db backup`/`restore` with SHA-256 verification, non-root `Dockerfile` and `docker-compose.yml` | API and backup tested, containers unverified | `test_operations_deployment.py`, `test_hardening_security.py` |
 | **Hardening: Secret protection & prompt-injection guards** | High-confidence secret rejection (`422 secret_detected`) on memory writes, automatic secret redaction in trace attributes and approval reasons, prompt-injection detection + nonce boundary framing + sanitized security trace spans | Verified | `test_hardening_security.py`, `test_providers.py` |
 | **Phase 12: Reference journey, examples & packaging** | Full end-to-end reference journey (approve, deny, restart, artifact, replay, evals, metrics), runnable examples (`approval-workflow`, `sdk-quickstart`, `plugin`, `release-review`), isolated `0.1.0rc1` wheel build & smoke | Verified | `test_release_readiness.py`, isolated wheel smoke |
@@ -36,7 +36,7 @@ The following checks remain open before a stable release.
 2. **Linux Sandbox Host Verification (`requires_sandbox`)**: `PolicyEnforcedSandbox` fails closed on Windows x64 and validates policy/arguments/Linux `bwrap` command construction, but live Linux kernel namespace execution (`bubblewrap` / OCI container isolation) must be verified on a provisioned Linux host before enabling untrusted code execution.
 3. **Cross-Platform CI Verification (Linux & macOS)**: All verification in this checkout ran on Windows x64 (CPython 3.12.16). Execute the offline suite, PostgreSQL + Qdrant service lane, and `Dockerfile` container build on Linux x64/arm64 and macOS before tagging `v0.1.0`.
 4. **Vector Embeddings**: The built-in `TermEmbeddings` uses deterministic 128-dimensional word hashing (no neural semantic embedding model) and one projector per local profile. Semantic embedding providers remain an opt-in future extension.
-5. **Browser E2E Automation**: The `/ui` dashboard is verified for strict CSP, zero external assets, zero token leakage, JS syntax (`node --check`), and live backing API integration, but has not been driven through a headless Chromium E2E test runner in CI.
+5. **Browser coverage**. Local Chrome 158 on Windows passed the [browser journey](docs/dashboard.md). Other engines, real mobile devices, and self-hosted CI execution remain unverified.
 
 ---
 
@@ -57,6 +57,10 @@ uv run --locked --all-packages pytest -q -m "not requires_services and not requi
 $env:AGENTOS_TEST_QDRANT_BIN = "<absolute-path-to-qdrant>"
 uv run --locked --all-packages python scripts/test_postgres.py --bin "<path-to-pg17-bin>"
 
-# 4. Isolated wheel build & plugin smoke test
+# 4. Browser journey
+npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+npm test --prefix tests/browser
+
+# 5. Isolated wheel build & plugin smoke test
 # See examples/plugin/README.md for exact PowerShell steps
 ```

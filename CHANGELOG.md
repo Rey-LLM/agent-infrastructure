@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Load the active dashboard panel on demand, clear token fields, follow submissions, show attempt timelines and incomplete replay reasons, and confirm live forks. Added a local Chrome workflow test and real screenshots.
 - Settle terminal checkpoint forks, re-evaluate conditions, bind retries to the source checkpoint and require fresh approval before a new write.
 - Report missing memory or tool inputs explicitly during replay. Comparing an active run now returns 409.
-
 - Reject recognizable secrets in additional persisted inputs, redact private key bodies and recheck older trace and approval records on read.
 - Frame all memory supplied to the local model gateway as untrusted data.
 - Verify a staged SQLite snapshot before replacing a profile. Backup requires a new destination on a filesystem supporting hard links. Restore requires the current packaged schema and local workspace.

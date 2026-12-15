@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. Persistence safeguards shipped at `ab01331`. This update covers checkpoint forks and honest offline replay on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. Persistence safeguards shipped at `ab01331`. Checkpoint forks and replay corrections shipped at `1f6cd15`. This update covers browser-verified dashboard interactions on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -18,7 +18,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - The [native broker, trusted plugins, and scoped MCP transports](docs/tool-broker.md) support native reads/markers, explicitly activated plugins, and official `mcp` SDK client/server transports (stdio and authenticated loopback Streamable HTTP `/mcp` with 8 read-only tools, 3 resources, 1 prompt, JSON Schema validation, pinned schema drift denial, revocation, and disconnect recovery).
 - [Durable approvals, workspace artifacts, and sandbox policy](docs/security/approvals.md) support restart-durable `Approval(mode="durable")` gates, approval-gated SHA-256 workspace artifacts (`publish_report` with `--enable-artifacts`), and a fail-closed sandbox boundary (`/api/v1/sandbox/status|policy|check`).
 - [Evaluations, tracing, and analytics](docs/observability.md) provide offline workflow evaluation suites with regression diffs, automatic secret-redacted spans with OTLP JSON export, and batched workspace metrics.
-- [Checkpoints, replay, and scheduling](docs/recovery-and-scheduling.md) persist step-level snapshots with fork/resume, zero-side-effect deterministic offline replay, and interval or 5-field UTC cron schedules with manual trigger.
+- [Checkpoints, replay, and scheduling](docs/recovery-and-scheduling.md) persist step-level snapshots with fork/resume, side-effect-free offline comparison with explicit incomplete results, and interval or 5-field UTC cron schedules with manual trigger.
 - [Python SDK and expanded CLI](docs/sdk-and-cli.md) provide zero-server-dependency `AgentOSClient` / `AsyncAgentOSClient` (sole dependency: `pydantic`) and full remote CLI parity in `agentos-client`.
 - [Local Web Dashboard and Visual DAG Studio](docs/dashboard.md) (`--enable-ui`) serves a zero-CDN control plane at `/ui` under strict CSP (`script-src 'self'; style-src 'self'; frame-ancestors 'none'`).
 - [Deployment and operations](docs/deployment.md) support hosted PostgreSQL + JWT/RBAC mode (`--profile hosted --hosted-config`), atomic `agentos db backup`/`restore` with SHA-256 verification, hardened non-root `Dockerfile`, and `docker-compose.yml`.
@@ -29,11 +29,12 @@ Commands below ran locally on Windows x64 with CPython 3.12.16, SQLite 3.55.0, d
 
 | Gate | Result |
 | --- | --- |
-| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 143 passed at ab01331. After the recovery changes, 15 offline recovery, scheduler, release and SDK tests passed using `pytest -q -m 'not requires_services' tests/integration/test_{recovery_replay,release_readiness,scheduler,sdk_cli}.py` (expand names in PowerShell). Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 146 passed, 42 deselected. Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
 | `python scripts/test_postgres.py --bin <pg17-bin>` with `AGENTOS_TEST_QDRANT_BIN=<qdrant>` | Exit 0, **41 passed** (147 deselected) against real disposable PostgreSQL 17 and real Qdrant. Covers storage migrations (`0011`), scheduler leases/crash recovery, 7 gateway budget/precision checks, 5 memory + live Qdrant outage/restart/reindex checks, 8 broker + plugin + MCP checks, durable approvals & artifacts, evals/traces, checkpoints/replay/cron schedules, and hosted PostgreSQL multi-tenant RBAC isolation. |
 | `ruff check .`, `ruff format --check .`, `mypy packages`, `node --check .../app.js`, `git diff --check` | Exit 0. Formatting verified, strict mypy covered 59 source files with 0 errors; UI JS syntax verified. |
+| `npm test --prefix tests/browser -- --repeat-each=2` | Both local Chrome 158 runs passed on Windows with Node 26.15 and Playwright 1.66.0. See [browser verification](docs/dashboard.md) for the disposable profile and coverage. |
 | Isolated `v0.1.0rc1` wheel build and [plugin smoke procedure](examples/plugin/README.md) | Exit 0. Built `agentos-client==0.1.0rc1`, `agentos-server==0.1.0rc1`, and `agentos-example-notes==1.0.0`, installed into a fresh venv away from the checkout, verified `agentos --version` (`0.1.0rc1`), initialized schema `0011_schedule_cron_and_indexes`, and passed plugin activation + deactivation denial checks. |
 
 ## Open gates and next task
 
-Next exercise the UI against Chrome. Terminal, conditional, missing-input and approval checkpoint cases pass on SQLite and PostgreSQL. Remaining gates include authorized live provider smoke (`AGENTOS_LIVE_SMOKE=enabled`), live Linux `bubblewrap`/container sandbox verification on a Linux host, Linux/macOS CI lane execution, and optional browser E2E automation. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Next verify the hosted CLI against PostgreSQL and correct Compose startup. The current Compose configuration passes PostgreSQL credentials but starts a local SQLite server. Keep deployment gated until verified. Remaining gates include authorized live provider smoke, implementing and verifying Linux sandbox execution, and Linux/macOS compatibility. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

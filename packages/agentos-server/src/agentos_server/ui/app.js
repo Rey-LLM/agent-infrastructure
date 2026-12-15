@@ -95,9 +95,9 @@
   function statusPill(status) {
     const span = document.createElement("span");
     let cls = "pill-muted";
-    if (["succeeded", "approved", "active", "ok", "ready", "completed"].includes(status)) cls = "pill-ok";
-    else if (["waiting_approval", "pending", "paused", "queued"].includes(status)) cls = "pill-warn";
-    else if (["failed", "denied", "expired", "cancelled", "rejected", "error"].includes(status)) cls = "pill-err";
+    if (["succeeded", "approved", "active", "ok", "ready", "completed", "match"].includes(status)) cls = "pill-ok";
+    else if (["waiting_approval", "pending", "paused", "queued", "incomplete"].includes(status)) cls = "pill-warn";
+    else if (["failed", "denied", "expired", "cancelled", "rejected", "error", "different"].includes(status)) cls = "pill-err";
     else if (["running", "claimed"].includes(status)) cls = "pill-info";
     span.className = "pill " + cls;
     span.textContent = status;
@@ -105,6 +105,7 @@
   }
 
   async function api(method, path, body, extraHeaders) {
+    if (!state.token) throw new Error("Connect with your local token first.");
     const headers = Object.assign({}, extraHeaders || {});
     if (state.token) headers["Authorization"] = "Bearer " + state.token;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -144,8 +145,23 @@
     }
   }
 
+  function workflowId() {
+    const id = $("wf-id").value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
+      throw new Error("Use 1–64 lowercase letters, digits, underscores or hyphens for the workflow ID.");
+    }
+    return id;
+  }
+
   function parseEditorSpec() {
-    return JSON.parse($("wf-json").value);
+    const spec = JSON.parse($("wf-json").value);
+    if (!Array.isArray(spec?.nodes) || spec.nodes.length > 16 ||
+        spec.nodes.some(n => typeof n?.id !== "string" || typeof n.kind !== "string" ||
+          ["tools", "depends_on", "required_terms"].some(key => n[key] !== undefined &&
+            (!Array.isArray(n[key]) || n[key].some(v => typeof v !== "string"))))) {
+      throw new Error("Use up to 16 nodes with an ID, kind and valid lists.");
+    }
+    return spec;
   }
 
   function writeEditorSpec(spec) {
@@ -156,7 +172,7 @@
 
   function computeAutoLayout(spec) {
     const nodes = Array.isArray(spec.nodes) ? spec.nodes : [];
-    const depth = {};
+    const depth = Object.create(null);
     nodes.forEach((n) => { depth[n.id] = 0; });
     for (let i = 0; i < nodes.length; i++) {
       nodes.forEach((n) => {
@@ -171,10 +187,11 @@
       cols[c] = cols[c] || [];
       cols[c].push(n);
     });
-    const nextPos = {};
+    const nextPos = Object.create(null);
+    const rows = Math.max(1, ...Object.values(cols).map((col) => col.length));
     Object.keys(cols).forEach((c) => {
       cols[c].forEach((n, idx) => {
-        nextPos[n.id] = { x: 40 + Number(c) * 210, y: 42 + idx * 106 };
+        nextPos[n.id] = { x: 40 + Number(c) * 210, y: 42 + (idx + (rows - cols[c].length) / 2) * 106 };
       });
     });
     return nextPos;
@@ -205,19 +222,22 @@
     try {
       spec = parseEditorSpec();
     } catch (err) {
-      $("wf-feedback").textContent = "JSON Error";
+      $("wf-feedback").textContent = err instanceof SyntaxError ? "JSON Error" : err.message;
+      document.querySelectorAll(".editor-toolbar [id^=add-], #auto-layout-btn").forEach(b => { b.disabled = true; });
+      $("delete-node-btn").classList.add("hidden");
       $("wf-feedback").className = "pill pill-err";
       return;
     }
 
-    const nodes = Array.isArray(spec.nodes) ? spec.nodes : [];
+    document.querySelectorAll(".editor-toolbar [id^=add-], #auto-layout-btn").forEach(b => { b.disabled = false; });
+    const nodes = spec.nodes;
     const autoPos = computeAutoLayout(spec);
     nodes.forEach((n) => {
       if (!state.positions[n.id]) state.positions[n.id] = autoPos[n.id];
     });
 
-    const vbW = Math.round(880 / state.zoom);
-    const vbH = Math.round(420 / state.zoom);
+    const vbW = Math.round(Math.max(490, ...nodes.map(n => state.positions[n.id].x + 208)) / state.zoom);
+    const vbH = Math.round(Math.max(238, ...nodes.map(n => state.positions[n.id].y + 106)) / state.zoom);
     svg.setAttribute("viewBox", "0 0 " + vbW + " " + vbH);
     addArrowMarker(svg, "dag-arrow", "#3b82f6");
 
@@ -305,12 +325,23 @@
         g.appendChild(tag);
       }
 
-      g.addEventListener("mousedown", (ev) => {
+      g.setAttribute("tabindex", "0");
+      g.setAttribute("role", "button");
+      g.setAttribute("aria-label", "Edit " + n.id);
+      g.setAttribute("aria-pressed", String(isSelected));
+      g.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
         ev.preventDefault();
         state.selectedNodeId = n.id;
-        const pt = svg.getBoundingClientRect();
-        const scaleX = vbW / pt.width;
-        const scaleY = vbH / pt.height;
+        renderDag();
+        renderNodeInspector();
+        svg.querySelector('[aria-pressed="true"]').focus();
+      });
+      g.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        state.selectedNodeId = n.id;
+        const scaleX = 1 / svg.getScreenCTM().a;
+        const scaleY = 1 / svg.getScreenCTM().d;
         state.dragging = {
           id: n.id,
           startX: ev.clientX,
@@ -331,7 +362,7 @@
     $("wf-feedback").className = "pill pill-muted";
   }
 
-  window.addEventListener("mousemove", (ev) => {
+  window.addEventListener("pointermove", (ev) => {
     if (!state.dragging) return;
     const d = state.dragging;
     const nx = Math.max(10, Math.round(d.origX + (ev.clientX - d.startX) * d.scaleX));
@@ -340,7 +371,9 @@
     renderDag();
   });
 
-  window.addEventListener("mouseup", () => { state.dragging = null; });
+  for (const event of ["pointerup", "pointercancel", "blur"]) {
+    window.addEventListener(event, () => { state.dragging = null; });
+  }
 
   function renderNodeInspector() {
     const container = $("node-inspector");
@@ -366,6 +399,10 @@
       const lbl = document.createElement("label");
       lbl.className = "field-label";
       lbl.textContent = labelText;
+      if (inputEl.matches("input,select,textarea")) {
+        inputEl.id = "node-field-" + container.children.length;
+        lbl.htmlFor = inputEl.id;
+      }
       grp.appendChild(lbl);
       grp.appendChild(inputEl);
       container.appendChild(grp);
@@ -376,7 +413,12 @@
     idIn.value = node.id;
     idIn.addEventListener("change", () => {
       const nextId = idIn.value.trim();
-      if (!nextId || nextId === node.id) return;
+      if (nextId === node.id) return;
+      if (!nextId || nodes.some(n => n.id === nextId)) {
+        idIn.value = node.id;
+        toast("Choose a unique, nonempty node ID.", "err");
+        return;
+      }
       const oldId = node.id;
       node.id = nextId;
       nodes.forEach((other) => {
@@ -398,7 +440,8 @@
     outCheck.type = "checkbox";
     outCheck.checked = spec.output === node.id;
     outCheck.addEventListener("change", () => {
-      if (outCheck.checked) { spec.output = node.id; writeEditorSpec(spec); }
+      spec.output = node.id;
+      writeEditorSpec(spec);
     });
     outWrap.appendChild(outCheck);
     outWrap.appendChild(document.createTextNode("Set as workflow output node"));
@@ -538,9 +581,12 @@
     const svg = $("run-dag-canvas");
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     if (!spec || !Array.isArray(spec.nodes)) return;
-    const statusById = {};
+    const statusById = Object.create(null);
     (steps || []).forEach((s) => { statusById[s.node_id] = s.status; });
     const pos = computeAutoLayout(spec);
+    const width = Math.max(390, ...Object.values(pos).map(p => p.x * 0.72 + 150));
+    const height = Math.max(150, ...Object.values(pos).map(p => p.y * 0.55 + 68));
+    svg.setAttribute("viewBox", [0, 0, width, height].join(" "));
     addArrowMarker(svg, "mini-arrow", "#64748b");
     spec.nodes.forEach((n) => {
       (n.depends_on || []).forEach((p) => {
@@ -578,7 +624,7 @@
       t1.setAttribute("fill", "#edf2f9");
       t1.setAttribute("font-size", "10");
       t1.setAttribute("font-weight", "600");
-      t1.textContent = n.id.slice(0, 14);
+      t1.textContent = n.id.length > 17 ? n.id.slice(0, 16) + "…" : n.id;
       svg.appendChild(t1);
       const t2 = document.createElementNS(SVG_NS, "text");
       t2.setAttribute("x", String(x + 7));
@@ -600,22 +646,31 @@
     }
     const tab = state.selectedSubtab;
     if (tab === "steps") {
-      d.steps.forEach((s) => {
+      const attempts = d.steps.flatMap((step) => step.attempts.length
+        ? step.attempts.map((attempt, index) => ({ step, attempt, index }))
+        : [{ step }]);
+      attempts.sort((a, b) => (a.attempt?.started_at ?? Infinity) - (b.attempt?.started_at ?? Infinity));
+      attempts.forEach(({ step, attempt, index }) => {
         const row = document.createElement("div");
-        row.className = "row-item";
+        row.className = "row-item attempt";
         const meta = document.createElement("div");
         meta.className = "row-meta";
         const title = document.createElement("span");
         title.className = "row-title";
-        title.textContent = s.node_id;
+        title.textContent = step.node_id + (index ? " · attempt " + (index + 1) : "");
         const sub = document.createElement("span");
         sub.className = "row-sub";
-        sub.textContent = "attempts: " + s.attempts.length + (s.error_code ? " • error: " + s.error_code : "");
-        meta.appendChild(title);
-        meta.appendChild(sub);
-        row.appendChild(meta);
-        row.appendChild(statusPill(s.status));
-        box.appendChild(row);
+        if (attempt) {
+          const duration = attempt.finished_at == null ? "in progress" : (attempt.finished_at - attempt.started_at) + " ms";
+          const time = new Date(attempt.started_at).toISOString().slice(11, 23);
+          sub.textContent = [time + " UTC", duration, "fence " + attempt.fence,
+            "model calls " + attempt.model_calls, "tools " + attempt.tool_calls, attempt.error_code].filter(Boolean).join("  ·  ");
+        } else {
+          sub.textContent = step.error_code || "No local attempt recorded";
+        }
+        meta.append(title, sub);
+        row.append(meta, statusPill(attempt?.status ?? step.status));
+        box.append(row);
       });
     } else if (tab === "events") {
       d.events.forEach((ev) => {
@@ -669,9 +724,10 @@
         btn.textContent = "Fork Run";
         btn.addEventListener("click", async () => {
           try {
+            if (!window.confirm("Start a live run from this checkpoint? Remaining steps may execute tools and request approvals.")) return;
             const forked = await api("POST", "/api/v1/checkpoints/" + cp.id + "/fork", undefined, { "Idempotency-Key": randomKey("fork") });
             toast("Forked new run " + forked.id.slice(0, 8), "ok");
-            await refreshRuns();
+            await showRun(forked.id);
           } catch (err) {
             toast(err.message, "err");
           }
@@ -688,7 +744,7 @@
       const rep = state.lastReplay;
       const summary = document.createElement("div");
       summary.className = "toolbar";
-      summary.appendChild(statusPill(rep.deterministic ? "deterministic" : "diverged"));
+      summary.appendChild(statusPill(rep.comparison));
       const info = document.createElement("span");
       info.className = "muted small";
       info.textContent = "Steps replayed: " + rep.steps_replayed + " • Side effects suppressed: " + rep.side_effects_suppressed;
@@ -709,7 +765,7 @@
       const tbody = document.createElement("tbody");
       rep.diffs.forEach((df) => {
         const tr = document.createElement("tr");
-        [df.node_id, df.recorded_status || "-", df.replayed_status || "-", df.matched ? "MATCH" : "DIFF"].forEach((val) => {
+        [df.node_id, df.recorded_status || "-", df.replayed_status || "-", df.reason || (df.matched ? "MATCH" : "DIFF")].forEach((val) => {
           const td = document.createElement("td");
           td.textContent = val;
           tr.appendChild(td);
@@ -757,11 +813,20 @@
     }
   }
 
-  async function inspectRun(runId) {
-    state.selectedRunId = runId;
+  let runTimer;
+  let inspection = 0;
+  async function inspectRun(runId, poll = 0) {
+    clearTimeout(runTimer);
+    const request = ++inspection;
     try {
-      const [run, steps, events, tools, checkpoints, traces] = await Promise.all([
-        api("GET", "/api/v1/runs/" + runId),
+      const run = await api("GET", "/api/v1/runs/" + runId);
+      if (request !== inspection || currentTab !== "runs" || runId !== state.selectedRunId) return;
+      if (poll && poll < 15 && ["running", "queued"].includes(run.status) &&
+          run.status === state.selectedRunData?.run.status) {
+        runTimer = setTimeout(() => inspectRun(runId, poll + 1), 1000);
+        return;
+      }
+      const [steps, events, tools, checkpoints, traces] = await Promise.all([
         api("GET", "/api/v1/runs/" + runId + "/steps"),
         api("GET", "/api/v1/runs/" + runId + "/events"),
         api("GET", "/api/v1/runs/" + runId + "/tools"),
@@ -769,6 +834,17 @@
         api("GET", "/api/v1/traces?run_id=" + runId),
       ]);
       const wf = await api("GET", "/api/v1/workflows/" + run.workflow_id + "/revisions/" + run.revision);
+      if (request !== inspection || currentTab !== "runs" || runId !== state.selectedRunId) return;
+      const active = ["running", "queued"].includes(run.status);
+      $("review-run-btn").classList.toggle("hidden", run.status !== "waiting_approval");
+      $("export-otlp-btn").disabled = false;
+      $("replay-run-btn").disabled = active || run.status === "waiting_approval";
+      $("cancel-run-btn").disabled = !active && run.status !== "waiting_approval";
+      if (active && poll < 15) {
+        runTimer = setTimeout(() => inspectRun(runId, poll + 1), 1000);
+      } else if (poll) {
+        refreshRuns().catch(err => toast(err.message, "err"));
+      }
       state.selectedRunData = { run, steps, events, tools, checkpoints, traces, spec: wf.spec };
       $("selected-run-title").textContent = run.workflow_id + " (" + run.id.slice(0, 8) + ") — " + run.status;
       renderRunMiniDag(wf.spec, steps);
@@ -785,6 +861,7 @@
     list.textContent = "";
     const evalSel = $("eval-workflow-select");
     const schedSel = $("sched-workflow-select");
+    const selected = [evalSel.value, schedSel.value];
     evalSel.textContent = "";
     schedSel.textContent = "";
 
@@ -825,6 +902,10 @@
       row.appendChild(loadBtn);
       list.appendChild(row);
     });
+    [evalSel, schedSel].forEach((sel, i) => {
+      if (Array.from(sel.options).some(o => o.value === selected[i])) sel.value = selected[i];
+    });
+    if (!wfs.length) list.textContent = "Publish a revision to reuse it here.";
   }
 
   async function refreshOverview() {
@@ -838,6 +919,40 @@
     badge.textContent = String(pendingAppr);
     if (pendingAppr > 0) badge.classList.remove("hidden");
     else badge.classList.add("hidden");
+
+    const outcomes = $("outcomes");
+    outcomes.replaceChildren();
+    outcomes.classList.remove("hidden");
+    const heading = document.createElement("h3");
+    heading.textContent = "Run outcomes";
+    outcomes.append(heading);
+    if (metrics.runs_total) {
+      const strip = document.createElementNS(SVG_NS, "svg");
+      strip.setAttribute("viewBox", "0 0 100 1");
+      strip.setAttribute("preserveAspectRatio", "none");
+      strip.setAttribute("aria-hidden", "true");
+      const legend = document.createElement("div");
+      legend.className = "toolbar";
+      let offset = 0;
+      Object.entries(metrics.runs_by_status).sort().forEach(([status, total]) => {
+        if (!total) return;
+        const badge = statusPill(status);
+        badge.textContent += "  ·  " + total;
+        legend.append(badge);
+        const chunk = document.createElementNS(SVG_NS, "rect");
+        chunk.setAttribute("class", badge.className);
+        chunk.setAttribute("fill", "currentColor");
+        chunk.setAttribute("x", String(offset));
+        const width = total / metrics.runs_total * 100;
+        chunk.setAttribute("width", String(width));
+        chunk.setAttribute("height", "1");
+        strip.append(chunk);
+        offset += width;
+      });
+      outcomes.append(strip, legend);
+    } else {
+      outcomes.append("Ready for a first run. Open the studio, validate Release Review and choose Publish & Run.");
+    }
 
     const grid = $("metrics-grid");
     grid.textContent = "";
@@ -888,7 +1003,7 @@
 
     $("overview-runs-count").textContent = String(runs.length);
     const rList = $("overview-runs-list");
-    rList.textContent = "";
+    rList.textContent = runs.length ? "" : "No runs yet.";
     runs.forEach((r) => {
       const row = document.createElement("div");
       row.className = "row-item";
@@ -904,6 +1019,11 @@
       meta.appendChild(sb);
       row.appendChild(meta);
       row.appendChild(statusPill(r.status));
+      const inspect = document.createElement("button");
+      inspect.className = "btn btn-sm";
+      inspect.textContent = "Inspect";
+      inspect.addEventListener("click", () => showRun(r.id));
+      row.append(inspect);
       rList.appendChild(row);
     });
   }
@@ -916,6 +1036,7 @@
     $("runs-count").textContent = String(filtered.length);
     const list = $("runs-list");
     list.textContent = "";
+    if (!filtered.length) list.textContent = "No matching runs in the latest 50.";
     filtered.forEach((r) => {
       const row = document.createElement("div");
       row.className = "row-item" + (state.selectedRunId === r.id ? " selected" : "");
@@ -935,7 +1056,7 @@
       const btn = document.createElement("button");
       btn.className = "btn btn-sm";
       btn.textContent = "Inspect";
-      btn.addEventListener("click", () => inspectRun(r.id));
+      btn.addEventListener("click", () => showRun(r.id));
       right.appendChild(btn);
       row.appendChild(meta);
       row.appendChild(right);
@@ -948,8 +1069,13 @@
     const path = statusFilter ? "/api/v1/approvals?status=" + statusFilter : "/api/v1/approvals";
     const [apprs, arts] = await Promise.all([api("GET", path), api("GET", "/api/v1/artifacts")]);
     $("approvals-count").textContent = String(apprs.length);
+    if (!statusFilter || statusFilter === "pending") {
+      const pending = apprs.filter(a => a.status === "pending").length;
+      $("nav-approval-badge").textContent = String(pending);
+      $("nav-approval-badge").classList.toggle("hidden", !pending);
+    }
     const aList = $("approvals-list");
-    aList.textContent = "";
+    aList.textContent = apprs.length ? "" : "No approvals match this filter.";
     apprs.forEach((a) => {
       const row = document.createElement("div");
       row.className = "row-item";
@@ -970,7 +1096,8 @@
       if (a.status === "pending") {
         const reasonIn = document.createElement("input");
         reasonIn.type = "text";
-        reasonIn.placeholder = "reason (opt)";
+        reasonIn.placeholder = "Optional reason";
+        reasonIn.setAttribute("aria-label", "Decision reason for " + a.node_id);
         const okBtn = document.createElement("button");
         okBtn.className = "btn btn-ok btn-sm";
         okBtn.textContent = "Approve";
@@ -981,7 +1108,7 @@
               reason: reasonIn.value.trim() || undefined,
             });
             toast("Approval granted", "ok");
-            await Promise.all([refreshApprovals(), refreshOverview(), refreshRuns()]);
+            await refreshApprovals();
           } catch (err) { toast(err.message, "err"); }
         });
         const noBtn = document.createElement("button");
@@ -994,7 +1121,7 @@
               reason: reasonIn.value.trim() || undefined,
             });
             toast("Approval denied", "ok");
-            await Promise.all([refreshApprovals(), refreshOverview(), refreshRuns()]);
+            await refreshApprovals();
           } catch (err) { toast(err.message, "err"); }
         });
         right.appendChild(reasonIn);
@@ -1006,7 +1133,7 @@
     });
 
     const artList = $("artifacts-list");
-    artList.textContent = "";
+    artList.textContent = arts.length ? "" : "Approved reports will appear here.";
     arts.forEach((art) => {
       const row = document.createElement("div");
       row.className = "row-item";
@@ -1277,29 +1404,67 @@
     });
   }
 
-  async function refreshAll() {
+  let currentTab = "overview";
+  let loading = 0;
+  const loaders = {
+    overview: refreshOverview,
+    editor: refreshWorkflows,
+    runs: () => Promise.all([refreshRuns(), state.selectedRunId && inspectRun(state.selectedRunId)]),
+    approvals: refreshApprovals,
+    observability: () => Promise.all([refreshWorkflows(), refreshObservability()]),
+    gateway: refreshGateway,
+    schedules: () => Promise.all([refreshWorkflows(), refreshSchedulesAndMemory()]),
+    security: refreshSecurity,
+  };
+
+  async function refreshActive() {
     if (!state.connected) return;
-    await Promise.all([
-      refreshOverview(),
-      refreshWorkflows(),
-      refreshRuns(),
-      refreshApprovals(),
-      refreshObservability(),
-      refreshGateway(),
-      refreshSchedulesAndMemory(),
-      refreshSecurity(),
-    ]);
-    if (state.selectedRunId) await inspectRun(state.selectedRunId);
+    const panel = $("tab-" + currentTab);
+    loading++;
+    panel.setAttribute("aria-busy", "true");
+    try {
+      await loaders[currentTab]();
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      loading--;
+      panel.removeAttribute("aria-busy");
+    }
   }
 
-  // Navigation wiring
-  document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $("tab-" + btn.dataset.tab).classList.add("active");
+  function openTab(tab) {
+    currentTab = tab;
+    clearTimeout(runTimer);
+    document.querySelectorAll(".nav-item").forEach((item) => {
+      const selected = item.dataset.tab === tab;
+      item.classList.toggle("active", selected);
+      if (selected) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
     });
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+    window.scrollTo(0, 0);
+    return refreshActive();
+  }
+
+  function showRun(runId) {
+    state.selectedRunId = runId;
+    state.selectedRunData = null;
+    $("replay-run-btn").disabled = $("cancel-run-btn").disabled = $("export-otlp-btn").disabled = true;
+    $("selected-run-title").textContent = "Loading run…";
+    $("run-dag-canvas").replaceChildren();
+    $("review-run-btn").classList.add("hidden");
+    $("runs-status-filter").value = "";
+    document.querySelector('[data-subtab="steps"]').click();
+    return openTab("runs");
+  }
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => openTab(btn.dataset.tab));
+  });
+  $("open-studio").addEventListener("click", () => openTab("editor"));
+  $("review-run-btn").addEventListener("click", () => {
+    $("approvals-filter").value = "pending";
+    openTab("approvals");
   });
 
   document.querySelectorAll(".subtab").forEach((btn) => {
@@ -1312,26 +1477,47 @@
   });
 
   $("connect-btn").addEventListener("click", async () => {
+    if (state.connected) {
+      state.token = "";
+      location.reload();
+      return;
+    }
+    $("connect-btn").disabled = true;
     state.token = $("token-input").value.trim();
+    $("token-input").value = "";
     try {
       const ws = await api("GET", "/api/v1/workspaces/local");
       state.connected = true;
       $("conn-status").textContent = "Workspace: " + ws.id;
       $("conn-status").className = "pill pill-ok";
       toast("Connected to AgentOS (" + ws.id + ")", "ok");
-      await refreshAll();
+      $("token-input").classList.add("hidden");
+      $("connect-guide").classList.add("hidden");
+      $("connect-btn").textContent = "Disconnect";
+      $("connect-btn").className = "btn";
+      await refreshActive();
     } catch (err) {
+      state.token = "";
       state.connected = false;
       $("conn-status").textContent = "Auth failed";
       $("conn-status").className = "pill pill-err";
       toast(err.message, "err");
+    } finally {
+      $("connect-btn").disabled = false;
     }
+  });
+  $("token-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") $("connect-btn").click();
   });
 
   $("auto-refresh-toggle").addEventListener("change", () => {
     if (state.autoTimer) { clearInterval(state.autoTimer); state.autoTimer = null; }
     if ($("auto-refresh-toggle").checked) {
-      state.autoTimer = setInterval(() => { refreshAll().catch(() => {}); }, 5000);
+      state.autoTimer = setInterval(() => {
+        if (loading || document.hidden || document.activeElement.matches("input,textarea,select")) return;
+        if (currentTab === "approvals" && document.querySelector("#approvals-list input:not(:placeholder-shown)")) return;
+        refreshActive();
+      }, 5000);
     }
   });
 
@@ -1351,7 +1537,7 @@
 
   function appendStudioNode(node) {
     const spec = parseEditorSpec();
-    spec.nodes = spec.nodes || [];
+    if (spec.nodes.length >= 16) return toast("Workflows support up to 16 nodes.", "err");
     spec.nodes.push(node);
     spec.output = node.id;
     state.positions = computeAutoLayout(spec);
@@ -1408,7 +1594,7 @@
 
   $("validate-wf-btn").addEventListener("click", async () => {
     try {
-      const wfId = $("wf-id").value.trim() || "draft";
+      const wfId = workflowId();
       const res = await api("POST", "/api/v1/workflows/" + wfId + "/validate", parseEditorSpec());
       $("wf-feedback").textContent = "Valid " + res.revision.slice(0, 10);
       $("wf-feedback").className = "pill pill-ok";
@@ -1422,7 +1608,7 @@
 
   $("publish-only-btn").addEventListener("click", async () => {
     try {
-      const wfId = $("wf-id").value.trim() || "draft";
+      const wfId = workflowId();
       const res = await api("POST", "/api/v1/workflows/" + wfId + "/revisions", parseEditorSpec());
       toast("Published " + wfId + " @ " + res.revision.slice(0, 12), "ok");
       await refreshWorkflows();
@@ -1430,14 +1616,15 @@
   });
 
   $("publish-wf-btn").addEventListener("click", async () => {
+    $("publish-wf-btn").disabled = true;
     try {
-      const wfId = $("wf-id").value.trim() || "draft";
+      const wfId = workflowId();
       const rev = await api("POST", "/api/v1/workflows/" + wfId + "/revisions", parseEditorSpec());
       const run = await api("POST", "/api/v1/runs", { workflow_id: wfId, revision: rev.revision }, { "Idempotency-Key": randomKey("run") });
       toast("Submitted run " + run.id.slice(0, 8), "ok");
-      await Promise.all([refreshWorkflows(), refreshRuns(), refreshOverview()]);
-      await inspectRun(run.id);
+      await showRun(run.id);
     } catch (err) { toast(err.message, "err"); }
+    finally { $("publish-wf-btn").disabled = false; }
   });
 
   // Runs actions
@@ -1449,7 +1636,7 @@
       state.selectedSubtab = "replay";
       document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b.dataset.subtab === "replay"));
       renderRunSubpanel();
-      toast("Offline replay complete (" + (state.lastReplay.deterministic ? "deterministic" : "diverged") + ")", "ok");
+      toast("Offline replay complete (" + state.lastReplay.comparison + ")", "ok");
     } catch (err) { toast(err.message, "err"); }
   });
   $("export-otlp-btn").addEventListener("click", async () => {
@@ -1599,15 +1786,13 @@
   });
 
   // Refresh buttons
-  $("refresh-overview").addEventListener("click", refreshOverview);
-  $("refresh-workflows-btn").addEventListener("click", refreshWorkflows);
-  $("refresh-runs").addEventListener("click", refreshRuns);
-  $("refresh-approvals").addEventListener("click", refreshApprovals);
-  $("refresh-obs").addEventListener("click", refreshObservability);
-  $("refresh-gateway").addEventListener("click", refreshGateway);
-  $("refresh-schedules").addEventListener("click", refreshSchedulesAndMemory);
-  $("refresh-security").addEventListener("click", refreshSecurity);
+  document.querySelectorAll('[id^="refresh-"]').forEach(btn => btn.addEventListener("click", refreshActive));
+  window.addEventListener("unhandledrejection", event => {
+    event.preventDefault();
+    toast(event.reason?.message || "Request failed", "err");
+  });
 
+  $("replay-run-btn").disabled = $("export-otlp-btn").disabled = $("cancel-run-btn").disabled = true;
   loadTemplate("release_review");
   checkHealth();
 })();

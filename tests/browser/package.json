@@ -1,0 +1,6 @@
+{
+  "name": "agentos-browser-checks",
+  "private": true,
+  "scripts": {"test": "playwright test --workers=1"},
+  "devDependencies": {"@playwright/test":"1.66.0"}
+}
