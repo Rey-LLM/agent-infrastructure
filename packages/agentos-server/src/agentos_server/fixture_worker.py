@@ -3,6 +3,8 @@
 import asyncio
 from uuid import uuid4
 
+from agentos.memory import MemoryQuery
+from agentos.workflows import FixtureAgent
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -14,6 +16,7 @@ from agentos_server.fixture import (
     StepFailure,
     evaluate,
 )
+from agentos_server.memory import MemoryStore
 from agentos_server.scheduler import LEASE_MS, claim, finish
 
 
@@ -25,13 +28,23 @@ async def run_one(engine: AsyncEngine, owner: str, model: FixtureModel) -> bool:
     async with engine.begin() as db:
         if not await lease.reserve(db):
             return True
+        context: tuple[str, ...] = ()
+        if isinstance(lease.node, FixtureAgent) and lease.node.memory_query:
+            store = MemoryStore(db, lease.key.workspace, lease.actor_id)
+            items = await store.lexical(MemoryQuery(query=lease.node.memory_query, limit=3))
+            context = tuple(item.content for item in items)
     async with asyncio.TaskGroup() as group:
 
         async def execute() -> None:
             try:
                 async with asyncio.timeout(10):
                     output = await evaluate(
-                        lease.node, lease.inputs, model, lease.remaining_tools, ClosedApprovals()
+                        lease.node,
+                        lease.inputs,
+                        model,
+                        lease.remaining_tools,
+                        ClosedApprovals(),
+                        memory=context,
                     )
             except TimeoutError:
                 failure = StepFailure("step_timeout", retryable=True)

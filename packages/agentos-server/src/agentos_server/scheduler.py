@@ -143,6 +143,7 @@ class Claim:
     spec: WorkflowSpec
     inputs: list[FixtureResult]
     remaining_tools: int
+    actor_id: str
 
     async def lock(self, db: AsyncConnection) -> int | None:
         active = await db.scalar(
@@ -304,7 +305,7 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
                 FixtureResult(findings=[], model_calls=0, failures={name: parent.error_code})
             )
     spent = sum(item.result["tool_calls"] for item in rows if item.result)
-    return Claim(key, node, owner, fence, spec, inputs, spec.max_tool_calls - spent)
+    return Claim(key, node, owner, fence, spec, inputs, spec.max_tool_calls - spent, row.actor_id)
 
 
 async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | StepFailure) -> bool:

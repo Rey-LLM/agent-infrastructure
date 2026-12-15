@@ -12,6 +12,15 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
+from agentos.memory import (
+    IndexStatus,
+    MemoryItem,
+    MemoryQuery,
+    MemoryResults,
+    MemoryWrite,
+    StatePatch,
+    StateRevision,
+)
 from agentos.models import ModelEvent, ModelRequest, ModelResult, UsageAttempt
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
@@ -30,12 +39,14 @@ from starlette.requests import ClientDisconnect
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
+from agentos_server.memory import Conflict, MemoryStore, Missing
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.providers.config import GatewayConfig, ProviderError
 from agentos_server.providers.gateway import ModelGateway
 from agentos_server.providers.ledger import inspect_usage
 from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.scheduler import RunKey
+from agentos_server.vector import Qdrant, project_loop, retrieve
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 
@@ -132,18 +143,24 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
 
 
 def create_app(
-    profile: LocalProfile, port: int, token_digest: bytes, config: GatewayConfig | None = None
+    profile: LocalProfile,
+    port: int,
+    token_digest: bytes,
+    config: GatewayConfig | None = None,
+    qdrant_port: int | None = None,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
     valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
     engine = sqlite_engine(profile.database)
+    index = Qdrant(qdrant_port) if qdrant_port else None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
         async with storage(engine), asyncio.TaskGroup() as tasks:
             tasks.create_task(work_fixtures(engine, stop))
+            tasks.create_task(project_loop(engine, index, stop))
             try:
                 yield
             finally:
@@ -470,7 +487,149 @@ def create_app(
                 raise Denial(404, "not_found", "Run not found")
             return await RunKey(scope.workspace_id, run_id).inspect(connection)
 
+    @app.exception_handler(Conflict)
+    async def conflict(request: Request, _: Conflict) -> JSONResponse:
+        return problem(
+            request, 409, "revision_conflict", "Check the current revision or memory capacity"
+        )
+
+    @app.exception_handler(Missing)
+    async def missing(request: Request, _: Missing) -> JSONResponse:
+        return problem(request, 404, "not_found", "Resource not found")
+
+    def expected_revision(request: Request) -> int:
+        values = request.headers.getlist("if-match")
+        if len(values) != 1 or not re.fullmatch(r'"[1-9][0-9]{0,8}"', values[0]):
+            raise Denial(428, "revision_required", "Supply a quoted numeric If-Match revision")
+        return int(values[0][1:-1])
+
+    def body_docs(model: type[BaseModel]) -> dict[str, Any]:
+        return {
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": model.model_json_schema()}},
+            }
+        }
+
+    @app.post("/api/v1/memory", status_code=201, openapi_extra=body_docs(MemoryWrite))
+    async def create_memory(
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> MemoryItem:
+        data = await read_json(request, MemoryWrite)
+        async with engine.begin() as db:
+            item = await MemoryStore(db, scope.workspace_id, scope.actor_id).create(data)
+        response.headers["ETag"] = f'"{item.revision}"'
+        response.headers["Location"] = f"/api/v1/memory/{item.id}"
+        return item
+
+    @app.post("/api/v1/memory/search", openapi_extra=body_docs(MemoryQuery))
+    async def search_memory(
+        request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> MemoryResults:
+        data = await read_json(request, MemoryQuery)
+        return await retrieve(engine, scope.workspace_id, scope.actor_id, data, index)
+
+    @app.get("/api/v1/memory/index/status")
+    async def index_status(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> IndexStatus:
+        async with engine.connect() as db:
+            pending = await MemoryStore(db, scope.workspace_id, scope.actor_id).pending()
+        return IndexStatus(
+            enabled=index is not None,
+            pending=pending,
+            collection=index.collection if index else None,
+        )
+
+    @app.post("/api/v1/memory/rebuild", status_code=202)
+    async def rebuild_memory(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> dict[str, str]:
+        if index is None:
+            raise Denial(503, "index_disabled", "Configure a local vector service first")
+        async with engine.begin() as db:
+            await MemoryStore(db, scope.workspace_id, scope.actor_id).rebuild()
+        return {"status": "queued"}
+
+    @app.get("/api/v1/memory/{item_id}")
+    async def read_memory(
+        item_id: RunId,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> MemoryItem:
+        async with engine.connect() as db:
+            item = await MemoryStore(db, scope.workspace_id, scope.actor_id).get(item_id)
+        response.headers["ETag"] = f'"{item.revision}"'
+        return item
+
+    @app.put("/api/v1/memory/{item_id}", openapi_extra=body_docs(MemoryWrite))
+    async def update_memory(
+        item_id: RunId,
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> MemoryItem:
+        expected = expected_revision(request)
+        data = await read_json(request, MemoryWrite)
+        async with engine.begin() as db:
+            item = await MemoryStore(db, scope.workspace_id, scope.actor_id).change(
+                item_id, expected, data
+            )
+        assert item is not None
+        response.headers["ETag"] = f'"{item.revision}"'
+        return item
+
+    @app.delete("/api/v1/memory/{item_id}")
+    async def delete_memory(
+        item_id: RunId, request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> dict[str, str]:
+        expected = expected_revision(request)
+        async with engine.begin() as db:
+            await MemoryStore(db, scope.workspace_id, scope.actor_id).change(
+                item_id, expected, None
+            )
+        return {"status": "deleted"}
+
+    @app.get("/api/v1/state/{session_id}")
+    async def load_state(
+        session_id: ResourceId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> StateRevision:
+        async with engine.connect() as db:
+            current = await MemoryStore(db, scope.workspace_id, scope.actor_id).load(session_id)
+        if current is None:
+            raise Missing
+        return current
+
+    @app.patch("/api/v1/state/{session_id}", openapi_extra=body_docs(StatePatch))
+    async def patch_state(
+        request: Request,
+        session_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> StateRevision:
+        patch = await read_json(request, StatePatch)
+        async with engine.begin() as db:
+            return await MemoryStore(db, scope.workspace_id, scope.actor_id).apply(
+                session_id, patch
+            )
+
     if config is not None:
+
+        async def model_input(request: Request, scope: LocalPrincipal) -> ModelRequest:
+            data = await read_json(request, ModelRequest)
+            if data.memory_query is None:
+                return data
+            query = MemoryQuery(query=data.memory_query, mode=data.memory_mode, limit=3)
+            context = await retrieve(engine, scope.workspace_id, scope.actor_id, query, index)
+            selected = [{"source": item.source, "content": item.content} for item in context.items]
+            prompt = json.dumps(
+                {"request": data.prompt, "untrusted_memory": selected}, ensure_ascii=False
+            )
+            if len(prompt) > 16384:
+                raise ProviderError("context_limit")
+            return data.model_copy(update={"prompt": prompt})
+
         gateway = ModelGateway(engine, config)
 
         @app.exception_handler(ProviderError)
@@ -516,7 +675,7 @@ def create_app(
         async def generate(
             request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
         ) -> ModelResult:
-            body = await read_json(request, ModelRequest)
+            body = await model_input(request, scope)
             return await gateway.generate(scope.workspace_id, body, request.state.request_id)
 
         @app.post(
@@ -528,7 +687,7 @@ def create_app(
         async def stream_model(
             request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
         ) -> StreamingResponse:
-            body = await read_json(request, ModelRequest)
+            body = await model_input(request, scope)
             events = gateway.stream(scope.workspace_id, body, request.state.request_id)
             first = await anext(events)
 

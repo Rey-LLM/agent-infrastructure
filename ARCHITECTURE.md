@@ -29,3 +29,7 @@ Two deterministic agents compare bundled release notes against the same checklis
 ## Model Gateway
 
 The [gateway](docs/model-gateway.md) accepts bounded, authenticated generation requests, selects an operator-approved candidate, checks context capacity and reserves a workspace budget before dispatching through the egress transport. The transport uses aiohttp for streaming, request timeouts and custom DNS resolution at connect time. The provider decoders validate final proposals. The SQL ledger retains sanitized attempt metadata. The fixture scheduler remains isolated from provider egress.
+
+## Memory and state
+
+SQL owns private [memory records and session revisions](docs/memory.md). A projector compares the current and acknowledged item revisions, sends the latest point or deletion to a dedicated Qdrant service outside the transaction and acknowledges only matching revisions. Each search candidate must pass a fresh SQL lookup. Sessions serialize writes under the workspace lock and retain the applied patch alongside its resulting snapshot. The local fixture worker can read lexical context at reservation time. Model routes accept memory context only for local destinations.

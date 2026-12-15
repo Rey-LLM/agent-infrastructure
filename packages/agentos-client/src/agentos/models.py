@@ -62,9 +62,13 @@ class ModelRequest(StrictInput):
     tools: Annotated[tuple[ToolSpec, ...], Field(max_length=8)] = ()
     output: ObjectSpec | None = None
     continuation: Continuation | None = None
+    memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
+    memory_mode: Literal["lexical", "vector"] = "lexical"
 
     @model_validator(mode="after")
     def validate_features(self) -> Self:
+        if self.memory_query and self.classification != "local":
+            raise ValueError("Memory context requires local routing")
         if self.output and self.tools:
             raise ValueError("Select either a schema or tool proposals")
         if len({tool.name for tool in self.tools}) != len(self.tools):

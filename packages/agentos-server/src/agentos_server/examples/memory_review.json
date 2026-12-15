@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "kind": "fixture_agent",
+      "id": "runbook-check",
+      "memory_query": "runbook",
+      "required_terms": ["rollback", "recovery"]
+    }
+  ],
+  "output": "runbook-check",
+  "max_model_calls": 1
+}

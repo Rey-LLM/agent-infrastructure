@@ -383,6 +383,7 @@ async def test_parallel_reservation_and_rejections(engine, workspace):
 
 def test_real_loopback_gateway(tmp_path):
     seen = []
+    prompts = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -391,6 +392,7 @@ def test_real_loopback_gateway(tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, self.headers.get("Authorization"), body["model"]))
+            prompts.append(body["messages"][0]["content"])
             if body["model"] == "fixture":
                 self.send_response(429)
                 self.end_headers()
@@ -443,7 +445,24 @@ def test_real_loopback_gateway(tmp_path):
                     events = [json.loads(event.removeprefix("data: ")) for event in stream]
                     assert [e["type"] for e in events] == ["delta", "delta", "completed"]
                     assert events[-1]["result"]["text"] == "AB"
-            assert seen == [("/v1/chat/completions", None, m) for m in ("fixture", "second")] * 2
+                record = b'{"content":"recovery runbook","source":"notes"}'
+                created, meta, _ = request(port, "POST", "/api/v1/memory", auth, record)
+                assert created == 201
+                context = (
+                    PROMPT.model_copy(update={"memory_query": "runbook"}).model_dump_json().encode()
+                )
+                assert request(port, "POST", path, auth, context)[0] == 200
+                assert json.loads(prompts[-1]) == {
+                    "request": PROMPT.prompt,
+                    "untrusted_memory": [json.loads(record)],
+                }
+                guard = auth | {"If-Match": meta["etag"]}
+                assert request(port, "DELETE", meta["location"], guard)[0] == 200
+                assert request(port, "POST", path, auth, context)[0] == 200
+                assert json.loads(prompts[-1])["untrusted_memory"] == []
+            # Three 429s open the first provider's circuit before the fourth request.
+            expected_models = ["fixture", "second"] * 3 + ["second"]
+            assert seen == [("/v1/chat/completions", None, m) for m in expected_models]
             logs = (tmp_path / "log").read_text()
             assert token not in logs and PROMPT.prompt not in logs
         finally:

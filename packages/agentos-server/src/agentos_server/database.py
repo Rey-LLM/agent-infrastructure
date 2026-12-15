@@ -14,6 +14,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     Column,
     ForeignKey,
     ForeignKeyConstraint,
@@ -158,6 +159,33 @@ model_attempts = Table(
     Column("charged_nanos", BigInteger),
 )
 Index("ix_model_request", model_attempts.c.workspace_id, model_attempts.c.request_id)
+
+memories = Table(
+    "memories",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("owner", String(64), nullable=False),
+    Column("content", Text),
+    Column("source", String(64), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("expires_at", BigInteger),
+    Column("indexable", Boolean, nullable=False),
+    Column("projected", Integer, nullable=False),
+)
+Index("ix_memory_owner", memories.c.workspace_id, memories.c.owner, memories.c.updated_at)
+state_revisions = Table(
+    "state_revisions",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("owner", String(64), primary_key=True),
+    Column("session_id", String(64), primary_key=True),
+    Column("revision", Integer, primary_key=True),
+    Column("event_id", String(32), nullable=False),
+    Column("patch", JSON, nullable=False),
+    Column("fields", JSON, nullable=False),
+)
 
 SQLITE_TIMEOUT_SECONDS = 3
 

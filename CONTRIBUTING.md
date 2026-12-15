@@ -18,6 +18,8 @@ The PostgreSQL lane needs local `initdb`, `pg_ctl`, and `createdb` and a non-roo
 uv run --locked --all-packages python scripts/test_postgres.py
 ```
 
+Set `AGENTOS_TEST_QDRANT_BIN` to an absolute local Qdrant executable path before running the PostgreSQL script for the full memory lane. The tests launch dedicated processes on temporary loopback ports with telemetry disabled. Without the executable the vector service checks skip. Run `uv run --locked --all-packages pytest -m "memory_state and not requires_services"` for the offline subset.
+
 Use immutable migration revisions and test upgrading existing data. Keep versioned DTOs in the client, database objects in the server, and credentials out of tests and tracked data. Describe changes and the exact verification evidence in your contribution. Refresh `uv.lock` when dependencies change and review the resolved versions and licenses.
 
 The optional Actions workflow is manual and targets only a self-hosted Windows x64 runner labeled `agentos-foundation`. Provision uv and the PostgreSQL programs on its PATH, and allow the runner to create temporary profiles and bind loopback before dispatching it. Run automatic checks locally with the commands above.

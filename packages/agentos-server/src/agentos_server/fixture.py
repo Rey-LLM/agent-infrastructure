@@ -48,11 +48,15 @@ async def evaluate(
     model: FixtureModel,
     remaining_tools: int,
     approvals: ApprovalPolicy | None = None,
+    *,
+    memory: tuple[str, ...] = (),
 ) -> FixtureResult:
     if isinstance(node, Approval) and (approvals is None or not approvals.authorized(node)):
         raise StepFailure("approval_unavailable")
     if isinstance(node, FixtureAgent):
         notes = read_notes(node, remaining_tools) if node.tools else RELEASE_NOTES
+        if node.memory_query:
+            notes = "\n".join((notes, *memory))
         findings = await model.review(node, notes)
         if tuple(item.term for item in findings) != node.required_terms or any(
             item.agent_id != node.id for item in findings

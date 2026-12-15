@@ -21,6 +21,7 @@ class FixtureAgent(Step):
 
     kind: Literal["fixture_agent"]
     tools: Annotated[tuple[Literal["read_notes"], ...], Field(max_length=1)] = ()
+    memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
     required_terms: Annotated[tuple[Term, ...], Field(min_length=1, max_length=8)]
 
 
