@@ -41,12 +41,22 @@ def request(
 
 
 @contextmanager
-def server(profile: Path, log_path: Path) -> Iterator[int]:
+def server(profile: Path, log_path: Path, *extra: str) -> Iterator[int]:
     executable = shutil.which("agentos")
     assert executable is not None
     with log_path.open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
-            [executable, "serve", "--port", "0", "--profile", "local", "--data-dir", str(profile)],
+            [
+                executable,
+                "serve",
+                "--port",
+                "0",
+                "--profile",
+                "local",
+                "--data-dir",
+                str(profile),
+                *extra,
+            ],
             stdout=log,
             stderr=log,
         )
@@ -85,7 +95,7 @@ def test_local_lifecycle_and_http_boundary(tmp_path: Path) -> None:
     assert json.loads(init.stdout) == {
         "profile": "local",
         "status": "ready",
-        "schema": "0004_node_jobs",
+        "schema": "0005_model_attempts",
     }
     ready = cli("doctor", *options)
     assert ready.returncode == 0, ready.stderr

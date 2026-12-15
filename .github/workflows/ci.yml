@@ -27,5 +27,5 @@ jobs:
       - run: uv run --locked --all-packages ruff check .
       - run: uv run --locked --all-packages ruff format --check .
       - run: uv run --locked --all-packages mypy packages
-      - run: uv run --locked --all-packages pytest -m "(foundation or orchestration) and not requires_services"
+      - run: uv run --locked --all-packages pytest -m "(foundation or orchestration or providers) and not requires_services and not requires_live_provider"
       - run: uv run --locked --all-packages python scripts/test_postgres.py

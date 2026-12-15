@@ -25,3 +25,7 @@ The diagram shows the target boundaries. [DEVELOPMENT_STATUS.md](DEVELOPMENT_STA
 ## Reference workflow
 
 Two deterministic agents compare bundled release notes against the same checklist and produce typed findings. A bounded join merges their results in stable order. The first runtime demonstration ends at the merged result. The full reference journey adds a durable approval before the broker can publish a report to the workspace artifact store. It will verify denial, interrupted operation handling, inspection after restart, and offline replay.
+
+## Model Gateway
+
+The [gateway](docs/model-gateway.md) accepts bounded, authenticated generation requests, selects an operator-approved candidate, checks context capacity and reserves a workspace budget before dispatching through the egress transport. The transport uses aiohttp for streaming, request timeouts and custom DNS resolution at connect time. The provider decoders validate final proposals. The SQL ledger retains sanitized attempt metadata. The fixture scheduler remains isolated from provider egress.

@@ -17,3 +17,9 @@ Hosted operation introduces separate identities, a reverse proxy, workers, share
 | Dependencies, capture, and backups | Unreviewed package changes or data exposed outside the live database | Tooling owns dependency locks and provenance. Logging allowlists metadata. Operators protect and verify backups. |
 
 Prompt injection within otherwise authorized actions, already dispatched effects, supply-chain compromise, and privileged host access remain material residual risks as integrations become available. Record new controls and their verification before exposing each integration.
+
+## Model gateway
+
+The operator owns route aliases, approved destinations, model IDs, price revisions, limits and environment variable references in an owner-only gateway file. Enable it explicitly for the local server. Clients choose an alias and submit bounded structured input. Each fallback must satisfy the same locality and data policy. The network adapter connects only to filtered DNS answers with TLS verification and redirects disabled. An explicitly named unauthenticated loopback service is the sole HTTP exception. Proxy environment and cookies are disabled.
+
+Treat model output and tool proposals as untrusted data. Validate proposal names, arguments and completion before returning them. No proposal invokes a tool. Audit attempts, usage and reservation state without storing prompts, completions or credentials. Unknown consumption retains its full reservation. A privileged operator can change configuration or recorded usage. Upstream prices, tokenizer behavior and provider retention remain external dependencies.

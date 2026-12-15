@@ -91,7 +91,7 @@ def main() -> int:
                     "-m",
                     "pytest",
                     "-m",
-                    "(foundation or orchestration) and requires_services",
+                    "(foundation or orchestration or providers) and requires_services",
                     "-q",
                 ],
                 env=env,

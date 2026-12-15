@@ -6,17 +6,18 @@ import hmac
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
+from agentos.models import ModelEvent, ModelRequest, ModelResult, UsageAttempt
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from ruamel.yaml import YAML
@@ -30,6 +31,9 @@ from agentos_server.database import WorkspaceRepository, local_storage_ready, sq
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
+from agentos_server.providers.config import GatewayConfig, ProviderError
+from agentos_server.providers.gateway import ModelGateway
+from agentos_server.providers.ledger import inspect_usage
 from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.scheduler import RunKey
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
@@ -127,7 +131,9 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
         raise Denial(422, "invalid_request", "Request does not match the v1 schema") from None
 
 
-def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI:
+def create_app(
+    profile: LocalProfile, port: int, token_digest: bytes, config: GatewayConfig | None = None
+) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
     valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
@@ -463,5 +469,80 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
             if await RunRepository(connection, scope.workspace_id).get(run_id) is None:
                 raise Denial(404, "not_found", "Run not found")
             return await RunKey(scope.workspace_id, run_id).inspect(connection)
+
+    if config is not None:
+        gateway = ModelGateway(engine, config)
+
+        @app.exception_handler(ProviderError)
+        async def provider_error(request: Request, exc: ProviderError) -> JSONResponse:
+            status = {
+                "budget_exhausted": 429,
+                "gateway_busy": 429,
+                "route_denied": 403,
+                "egress_denied": 403,
+                "context_limit": 422,
+                "unsupported_capability": 422,
+                "refused": 422,
+                "missing_credential": 503,
+                "provider_timeout": 504,
+                "rate_limited": 429,
+            }.get(exc.code, 502)
+            return problem(request, status, exc.code, "Model request could not be fulfilled")
+
+        schema = ModelRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+        model_schema = {
+            "requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}
+        }
+        definitions = schema.pop("$defs", {})
+        default_openapi = app.openapi
+
+        def gateway_openapi() -> dict[str, Any]:
+            document = default_openapi()
+            document["components"]["schemas"].update(definitions)
+            return document
+
+        app.openapi = gateway_openapi  # type: ignore[method-assign]
+
+        @app.get("/api/v1/models/usage/{request_id}", response_model=list[UsageAttempt])
+        async def usage_history(
+            request_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+        ) -> list[UsageAttempt]:
+            records = await inspect_usage(engine, scope.workspace_id, request_id)
+            if not records:
+                raise Denial(404, "not_found", "Model request not found")
+            return records
+
+        @app.post("/api/v1/models/generate", response_model=ModelResult, openapi_extra=model_schema)
+        async def generate(
+            request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+        ) -> ModelResult:
+            body = await read_json(request, ModelRequest)
+            return await gateway.generate(scope.workspace_id, body, request.state.request_id)
+
+        @app.post(
+            "/api/v1/models/stream",
+            response_class=StreamingResponse,
+            openapi_extra=model_schema,
+            responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+        )
+        async def stream_model(
+            request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+        ) -> StreamingResponse:
+            body = await read_json(request, ModelRequest)
+            events = gateway.stream(scope.workspace_id, body, request.state.request_id)
+            first = await anext(events)
+
+            async def stream_body() -> AsyncIterator[str]:
+                async with aclosing(events):
+                    yield "data: " + first.model_dump_json(exclude_none=True) + "\n\n"
+                    try:
+                        async for event in events:
+                            yield "data: " + event.model_dump_json(exclude_none=True) + "\n\n"
+                    except (ProviderError, SQLAlchemyError) as exc:
+                        code = exc.code if isinstance(exc, ProviderError) else "storage_unavailable"
+                        failure = ModelEvent(type="error", code=code)
+                        yield "data: " + failure.model_dump_json(exclude_none=True) + "\n\n"
+
+            return StreamingResponse(stream_body(), media_type="text/event-stream")
 
     return app

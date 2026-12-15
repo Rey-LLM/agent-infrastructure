@@ -29,6 +29,7 @@ from agentos_server.database import (
 from agentos_server.demo import run_demo
 from agentos_server.diagnostics import emit
 from agentos_server.profile import LOCAL_BIND, LocalProfile, LocalProfileError
+from agentos_server.providers.config import load_config
 
 FAILURE = 5
 
@@ -52,6 +53,11 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
     serve = commands.add_parser("serve", help="Start the local API on loopback")
     _profile_options(serve, output=False)
+    serve.add_argument(
+        "--enable-gateway",
+        action="store_true",
+        help="Enable operator routes from private gateway.json",
+    )
     serve.add_argument("--host", default=LOCAL_BIND, help="Local bind must be 127.0.0.1")
     serve.add_argument("--port", type=int, default=8765, help="Local API port (0 chooses a port)")
     args = parser.parse_args(argv)
@@ -110,10 +116,17 @@ def _bind_loopback(port: int) -> Iterator[socket.socket]:
         yield listener
 
 
-def _local_server(profile: LocalProfile, port: int, token: bytes) -> uvicorn.Server:
+def _local_server(
+    profile: LocalProfile, port: int, token: bytes, *, enable_gateway: bool = False
+) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            create_app(profile, port, hashlib.sha256(token).digest()),
+            create_app(
+                profile,
+                port,
+                hashlib.sha256(token).digest(),
+                load_config(profile) if enable_gateway else None,
+            ),
             host=LOCAL_BIND,
             port=port,
             proxy_headers=False,
@@ -128,11 +141,13 @@ def _local_server(profile: LocalProfile, port: int, token: bytes) -> uvicorn.Ser
     )
 
 
-def _serve(profile: LocalProfile, port: int) -> int:
+def _serve(profile: LocalProfile, port: int, enable_gateway: bool) -> int:
     _require_storage(profile)
     with _bind_loopback(port) as listener:
         actual_port = listener.getsockname()[1]
-        server = _local_server(profile, actual_port, profile.read_token())
+        server = _local_server(
+            profile, actual_port, profile.read_token(), enable_gateway=enable_gateway
+        )
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
     if not server.started:
@@ -175,7 +190,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
         profile.ensure_directory(create=args.command in {"init", "db"})
         with profile.exclusive():
             if args.command == "serve":
-                return _serve(profile, args.port)
+                return _serve(profile, args.port, args.enable_gateway)
             if args.command == "demo":
                 return _demo(profile, args.json)
             profile.provision_token()

@@ -135,6 +135,30 @@ attempts = Table(
     ),
 )
 
+model_attempts = Table(
+    "model_attempts",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("request_id", String(32), nullable=False),
+    Column("route", String(64), nullable=False),
+    Column("provider", String(64), nullable=False),
+    Column("model", String(128), nullable=False),
+    Column("classification", String(8), nullable=False),
+    Column("price_version", String(64)),
+    Column("state", String(32), nullable=False),
+    Column("reason", String(64)),
+    Column("created_at", BigInteger, nullable=False),
+    Column("elapsed_ms", BigInteger),
+    Column("estimated_input", Integer, nullable=False),
+    Column("reserved_output", Integer, nullable=False),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("charged_tokens", BigInteger, nullable=False),
+    Column("charged_nanos", BigInteger),
+)
+Index("ix_model_request", model_attempts.c.workspace_id, model_attempts.c.request_id)
+
 SQLITE_TIMEOUT_SECONDS = 3
 
 
