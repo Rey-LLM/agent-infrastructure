@@ -13,9 +13,10 @@ from typing import Any, cast
 from pydantic import BaseModel
 
 from agentos.client import AgentOSClient, AgentOSError
-from agentos.memory import MemoryQuery, MemoryWrite
+from agentos.memory import MemoryQuery, MemoryWrite, StatePatch
 from agentos.observability import EvalSuiteRequest
 from agentos.recovery import ScheduleCreate
+from agentos.security import SandboxCheckRequest
 
 FAILURE = 5
 LOCAL_COMMANDS = {"init", "doctor", "db", "serve", "demo", "mcp-serve"}
@@ -58,14 +59,17 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agentos", description="AgentOS command line")
     parser.add_argument("--version", action="version", version=version("agentos-client"))
     parser.epilog = (
-        "Local commands: init, doctor, db migrate, serve, demo, mcp-serve. "
-        "API commands: workflows, runs, tools, approvals, artifacts, memory, "
-        "evals, traces, metrics, schedules."
+        "Local commands: init, doctor, db migrate|backup|restore, serve, demo, mcp-serve. "
+        "API commands: workflows, runs, tools, mcp, approvals, artifacts, memory, state, "
+        "evals, traces, metrics, schedules, sandbox, models."
     )
     sub = parser.add_subparsers(dest="group")
 
-    wf = sub.add_parser("workflows", help="Validate, publish, and inspect workflows")
+    wf = sub.add_parser("workflows", help="List, validate, publish, and inspect workflows")
     wf_sub = wf.add_subparsers(dest="action", required=True)
+    wf_list = wf_sub.add_parser("list")
+    _add_conn_args(wf_list)
+    wf_list.add_argument("--limit", type=int, default=100)
     for name in ("validate", "publish"):
         p = wf_sub.add_parser(name)
         _add_conn_args(p)
@@ -77,8 +81,11 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     wf_get.add_argument("workflow_id")
     wf_get.add_argument("revision")
 
-    runs = sub.add_parser("runs", help="Submit, inspect, cancel, and replay workflow runs")
+    runs = sub.add_parser("runs", help="List, submit, inspect, cancel, and replay workflow runs")
     runs_sub = runs.add_subparsers(dest="action", required=True)
+    r_list = runs_sub.add_parser("list")
+    _add_conn_args(r_list)
+    r_list.add_argument("--limit", type=int, default=50)
     r_sub = runs_sub.add_parser("submit")
     _add_conn_args(r_sub)
     r_sub.add_argument("workflow_id")
@@ -97,6 +104,10 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     tools = sub.add_parser("tools", help="Inspect tool catalog")
     tools_sub = tools.add_subparsers(dest="action", required=True)
     _add_conn_args(tools_sub.add_parser("list"))
+
+    mcp_p = sub.add_parser("mcp", help="Inspect approved MCP client servers")
+    mcp_sub = mcp_p.add_subparsers(dest="action", required=True)
+    _add_conn_args(mcp_sub.add_parser("list"))
 
     appr = sub.add_parser("approvals", help="Inspect and decide durable approvals")
     appr_sub = appr.add_subparsers(dest="action", required=True)
@@ -120,16 +131,44 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     _add_conn_args(art_get)
     art_get.add_argument("artifact_id")
 
-    mem = sub.add_parser("memory", help="Store and search private memory")
+    mem = sub.add_parser("memory", help="List, store, search, delete, and index private memory")
     mem_sub = mem.add_subparsers(dest="action", required=True)
+    m_list = mem_sub.add_parser("list")
+    _add_conn_args(m_list)
+    m_list.add_argument("--limit", type=int, default=100)
     m_add = mem_sub.add_parser("add")
     _add_conn_args(m_add)
     m_add.add_argument("content")
     m_add.add_argument("--source", default="cli")
+    m_add.add_argument("--ttl", type=int)
+    m_add.add_argument("--indexable", action="store_true")
     m_search = mem_sub.add_parser("search")
     _add_conn_args(m_search)
     m_search.add_argument("query")
+    m_search.add_argument("--mode", choices=("lexical", "vector"), default="lexical")
     m_search.add_argument("--limit", type=int, default=5)
+    m_del = mem_sub.add_parser("delete")
+    _add_conn_args(m_del)
+    m_del.add_argument("item_id")
+    m_del.add_argument("--revision", type=int, required=True)
+    _add_conn_args(mem_sub.add_parser("index-status"))
+    _add_conn_args(mem_sub.add_parser("rebuild"))
+
+    st = sub.add_parser("state", help="Inspect and patch optimistic session state")
+    st_sub = st.add_subparsers(dest="action", required=True)
+    for name in ("get", "history"):
+        p = st_sub.add_parser(name)
+        _add_conn_args(p)
+        p.add_argument("session_id")
+    st_patch = st_sub.add_parser("patch")
+    _add_conn_args(st_patch)
+    st_patch.add_argument("session_id")
+    st_patch.add_argument("--expected-revision", type=int, required=True)
+    st_patch.add_argument("--topic")
+    st_patch.add_argument("--summary")
+    st_patch.add_argument("--cursor")
+    st_patch.add_argument("--label")
+    st_patch.add_argument("--merge-disjoint", action="store_true")
 
     ev = sub.add_parser("evals", help="Run and compare workflow evaluations")
     ev_sub = ev.add_subparsers(dest="action", required=True)
@@ -155,20 +194,40 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     met = sub.add_parser("metrics", help="Inspect workspace analytics metrics")
     _add_conn_args(met)
 
-    sch = sub.add_parser("schedules", help="Manage recurring workflow schedules")
+    sch = sub.add_parser("schedules", help="Manage interval and cron workflow schedules")
     sch_sub = sch.add_subparsers(dest="action", required=True)
     s_new = sch_sub.add_parser("create")
     _add_conn_args(s_new)
     s_new.add_argument("name")
     s_new.add_argument("workflow_id")
     s_new.add_argument("revision")
-    s_new.add_argument("--interval", type=int, required=True)
+    s_new.add_argument("--interval", type=int)
+    s_new.add_argument("--cron")
     s_new.add_argument("--max-runs", type=int)
     _add_conn_args(sch_sub.add_parser("list"))
-    for name in ("pause", "resume", "cancel"):
+    for name in ("pause", "resume", "cancel", "trigger"):
         p = sch_sub.add_parser(name)
         _add_conn_args(p)
         p.add_argument("schedule_id")
+
+    sb = sub.add_parser("sandbox", help="Inspect fail-closed sandbox status and dry-run policy")
+    sb_sub = sb.add_subparsers(dest="action", required=True)
+    _add_conn_args(sb_sub.add_parser("status"))
+    _add_conn_args(sb_sub.add_parser("policy"))
+    sb_chk = sb_sub.add_parser("check")
+    _add_conn_args(sb_chk)
+    sb_chk.add_argument("command")
+    sb_chk.add_argument("--arg", action="append", default=[])
+    sb_chk.add_argument("--timeout", type=int, default=5)
+    sb_chk.add_argument("--network", action="store_true")
+
+    mod = sub.add_parser("models", help="Inspect Model Gateway routes, budget, and usage")
+    mod_sub = mod.add_subparsers(dest="action", required=True)
+    _add_conn_args(mod_sub.add_parser("routes"))
+    _add_conn_args(mod_sub.add_parser("budget"))
+    mod_u = mod_sub.add_parser("usage")
+    _add_conn_args(mod_u)
+    mod_u.add_argument("request_id")
 
     return parser
 
@@ -181,7 +240,9 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
         return 0
     action = args.action
     if group == "workflows":
-        if action in {"validate", "publish"}:
+        if action == "list":
+            _dump(client.list_workflows(limit=args.limit))
+        elif action in {"validate", "publish"}:
             raw = args.file.read_text(encoding="utf-8")
             is_yaml = args.yaml or args.file.suffix.lower() in {".yaml", ".yml"}
             fn = client.validate_workflow if action == "validate" else client.publish_workflow
@@ -189,7 +250,9 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
         else:
             _dump(client.get_workflow(args.workflow_id, args.revision))
     elif group == "runs":
-        if action == "submit":
+        if action == "list":
+            _dump(client.list_runs(limit=args.limit))
+        elif action == "submit":
             run = client.submit_run(
                 args.workflow_id, args.revision, idempotency_key=args.idempotency_key
             )
@@ -214,6 +277,8 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
             _dump(client.fork_checkpoint(args.checkpoint_id, idempotency_key=args.idempotency_key))
     elif group == "tools":
         _dump(client.list_tools())
+    elif group == "mcp":
+        _dump(client.list_mcp_servers())
     elif group == "approvals":
         if action == "list":
             _dump(client.list_approvals(args.status))
@@ -225,10 +290,57 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
         else:
             _dump(client.get_artifact(args.artifact_id))
     elif group == "memory":
-        if action == "add":
-            _dump(client.create_memory(MemoryWrite(content=args.content, source=args.source)))
-        else:
-            _dump(client.search_memory(MemoryQuery(query=args.query, limit=args.limit)))
+        if action == "list":
+            _dump(client.list_memory(limit=args.limit))
+        elif action == "add":
+            _dump(
+                client.create_memory(
+                    MemoryWrite(
+                        content=args.content,
+                        source=args.source,
+                        ttl_seconds=args.ttl,
+                        indexable=args.indexable,
+                    )
+                )
+            )
+        elif action == "search":
+            _dump(
+                client.search_memory(
+                    MemoryQuery(query=args.query, mode=args.mode, limit=args.limit)
+                )
+            )
+        elif action == "delete":
+            client.delete_memory(args.item_id, args.revision)
+            _dump({"status": "deleted", "id": args.item_id})
+        elif action == "index-status":
+            _dump(client.memory_index_status())
+        elif action == "rebuild":
+            _dump(client.rebuild_memory())
+    elif group == "state":
+        if action == "get":
+            _dump(client.get_state(args.session_id))
+        elif action == "history":
+            _dump(client.get_state_history(args.session_id))
+        elif action == "patch":
+            changes: dict[str, str | None] = {}
+            for key in ("topic", "summary", "cursor", "label"):
+                val = getattr(args, key)
+                if val is not None:
+                    changes[key] = val
+            _dump(
+                client.patch_state(
+                    args.session_id,
+                    StatePatch.model_validate_json(
+                        json.dumps(
+                            {
+                                "expected_revision": args.expected_revision,
+                                "changes": changes,
+                                "merge_disjoint": args.merge_disjoint,
+                            }
+                        )
+                    ),
+                )
+            )
     elif group == "evals":
         if action == "run":
             suite = EvalSuiteRequest.model_validate_json(args.file.read_bytes())
@@ -251,6 +363,7 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
                         workflow_id=args.workflow_id,
                         revision=args.revision,
                         interval_seconds=args.interval,
+                        cron=args.cron,
                         max_runs=args.max_runs,
                     )
                 )
@@ -263,6 +376,31 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
             _dump(client.resume_schedule(args.schedule_id))
         elif action == "cancel":
             _dump(client.cancel_schedule(args.schedule_id))
+        elif action == "trigger":
+            _dump(client.trigger_schedule(args.schedule_id))
+    elif group == "sandbox":
+        if action == "status":
+            _dump(client.sandbox_status())
+        elif action == "policy":
+            _dump(client.sandbox_policy())
+        elif action == "check":
+            _dump(
+                client.sandbox_check(
+                    SandboxCheckRequest(
+                        command=args.command,
+                        args=tuple(args.arg),
+                        timeout_seconds=args.timeout,
+                        network=args.network,
+                    )
+                )
+            )
+    elif group == "models":
+        if action == "routes":
+            _dump(client.model_routes())
+        elif action == "budget":
+            _dump(client.model_budget())
+        elif action == "usage":
+            _dump(client.model_usage(args.request_id))
     return 0
 
 

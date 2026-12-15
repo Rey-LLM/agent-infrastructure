@@ -9,7 +9,7 @@ import ssl
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -17,12 +17,20 @@ from pydantic import BaseModel, TypeAdapter
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
 from agentos.memory import (
+    IndexStatus,
     MemoryItem,
     MemoryQuery,
     MemoryResults,
     MemoryWrite,
     StatePatch,
     StateRevision,
+)
+from agentos.models import (
+    BudgetSnapshot,
+    ModelRequest,
+    ModelResult,
+    ModelRoute,
+    UsageAttempt,
 )
 from agentos.observability import (
     EvalComparisonView,
@@ -38,10 +46,13 @@ from agentos.security import (
     ApprovalRequestView,
     ApprovalStatus,
     ArtifactView,
+    PolicyDecision,
+    SandboxCheckRequest,
+    SandboxPolicyView,
     SandboxStatus,
 )
-from agentos.tools import ToolManifest, ToolOperation
-from agentos.workflows import WorkflowRevision, WorkflowSpec
+from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
+from agentos.workflows import WorkflowRevision, WorkflowSpec, WorkflowSummary
 
 
 class AgentOSError(RuntimeError):
@@ -88,6 +99,12 @@ class AgentOSClient:
         self._token = token
         self._timeout = timeout
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
     @classmethod
     def from_local_profile(
         cls,
@@ -132,10 +149,23 @@ class AgentOSClient:
             req_headers["Content-Type"] = content_type
         if headers:
             req_headers.update(headers)
-        with closing(self._connect()) as conn:
-            conn.request(method, full_path, body=body, headers=req_headers)
-            resp = conn.getresponse()
-            raw = resp.read()
+        attempts = 2 if method == "GET" else 1
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                with closing(self._connect()) as conn:
+                    conn.request(method, full_path, body=body, headers=req_headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                break
+            except (ConnectionResetError, http.client.RemoteDisconnected) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(0.05)
+        else:
+            assert last_exc is not None
+            raise last_exc
         if resp.status >= 400:
             try:
                 prob = Problem.model_validate_json(raw)
@@ -188,6 +218,12 @@ class AgentOSClient:
         )
 
     # Workflows
+    def list_workflows(self, *, limit: int = 100) -> list[WorkflowSummary]:
+        return [
+            WorkflowSummary.model_validate(item)
+            for item in self._request("GET", "/api/v1/workflows", query={"limit": str(limit)})
+        ]
+
     def validate_workflow(
         self,
         workflow_id: str,
@@ -288,11 +324,23 @@ class AgentOSClient:
     def cancel_run(self, run_id: str) -> RunView:
         return RunView.model_validate(self._request("POST", f"/api/v1/runs/{run_id}/cancel"))
 
-    # Tools
+    # Tools & MCP
     def list_tools(self) -> list[ToolManifest]:
         return [ToolManifest.model_validate(item) for item in self._request("GET", "/api/v1/tools")]
 
+    def list_mcp_servers(self) -> list[McpServerSummary]:
+        return [
+            McpServerSummary.model_validate(item)
+            for item in self._request("GET", "/api/v1/mcp/servers")
+        ]
+
     # Memory & State
+    def list_memory(self, *, limit: int = 100) -> list[MemoryItem]:
+        return [
+            MemoryItem.model_validate(item)
+            for item in self._request("GET", "/api/v1/memory", query={"limit": str(limit)})
+        ]
+
     def create_memory(self, write: MemoryWrite | dict[str, Any]) -> MemoryItem:
         return MemoryItem.model_validate(
             self._request("POST", "/api/v1/memory", body=self._encode_json(write))
@@ -300,6 +348,18 @@ class AgentOSClient:
 
     def get_memory(self, item_id: str) -> MemoryItem:
         return MemoryItem.model_validate(self._request("GET", f"/api/v1/memory/{item_id}"))
+
+    def update_memory(
+        self, item_id: str, expected_revision: int, write: MemoryWrite | dict[str, Any]
+    ) -> MemoryItem:
+        return MemoryItem.model_validate(
+            self._request(
+                "PUT",
+                f"/api/v1/memory/{item_id}",
+                body=self._encode_json(write),
+                headers={"If-Match": f'"{expected_revision}"'},
+            )
+        )
 
     def search_memory(self, query: MemoryQuery | dict[str, Any]) -> MemoryResults:
         return MemoryResults.model_validate(
@@ -313,8 +373,23 @@ class AgentOSClient:
             headers={"If-Match": f'"{expected_revision}"'},
         )
 
+    def memory_index_status(self) -> IndexStatus:
+        return IndexStatus.model_validate(self._request("GET", "/api/v1/memory/index/status"))
+
+    def rebuild_memory(self) -> dict[str, str]:
+        result: dict[str, str] = self._request("POST", "/api/v1/memory/rebuild")
+        return result
+
     def get_state(self, session_id: str) -> StateRevision:
         return StateRevision.model_validate(self._request("GET", f"/api/v1/state/{session_id}"))
+
+    def get_state_history(self, session_id: str, *, limit: int = 50) -> list[StateRevision]:
+        return [
+            StateRevision.model_validate(item)
+            for item in self._request(
+                "GET", f"/api/v1/state/{session_id}/history", query={"limit": str(limit)}
+            )
+        ]
 
     def patch_state(self, session_id: str, patch: StatePatch | dict[str, Any]) -> StateRevision:
         return StateRevision.model_validate(
@@ -362,6 +437,33 @@ class AgentOSClient:
 
     def sandbox_status(self) -> SandboxStatus:
         return SandboxStatus.model_validate(self._request("GET", "/api/v1/sandbox/status"))
+
+    def sandbox_policy(self) -> SandboxPolicyView:
+        return self._parse(SandboxPolicyView, self._request_bytes("GET", "/api/v1/sandbox/policy"))
+
+    def sandbox_check(self, check: SandboxCheckRequest | dict[str, Any]) -> PolicyDecision:
+        return PolicyDecision.model_validate(
+            self._request("POST", "/api/v1/sandbox/check", body=self._encode_json(check))
+        )
+
+    # Model Gateway
+    def model_routes(self) -> list[ModelRoute]:
+        return self._parse_list(ModelRoute, self._request_bytes("GET", "/api/v1/models/routes"))
+
+    def model_budget(self) -> BudgetSnapshot:
+        return BudgetSnapshot.model_validate(self._request("GET", "/api/v1/models/budget"))
+
+    def model_usage(self, request_id: str) -> list[UsageAttempt]:
+        return [
+            UsageAttempt.model_validate(item)
+            for item in self._request("GET", f"/api/v1/models/usage/{request_id}")
+        ]
+
+    def model_generate(self, request: ModelRequest | dict[str, Any]) -> ModelResult:
+        return self._parse(
+            ModelResult,
+            self._request_bytes("POST", "/api/v1/models/generate", body=self._encode_json(request)),
+        )
 
     # Evaluations, Tracing & Metrics
     def run_eval_suite(self, suite: EvalSuiteRequest | dict[str, Any]) -> EvalRunView:
@@ -453,9 +555,14 @@ class AgentOSClient:
             self._request("POST", f"/api/v1/schedules/{schedule_id}/cancel")
         )
 
+    def trigger_schedule(self, schedule_id: str) -> RunView:
+        return RunView.model_validate(
+            self._request("POST", f"/api/v1/schedules/{schedule_id}/trigger")
+        )
+
 
 class AsyncAgentOSClient:
-    """Async facade over AgentOSClient with zero extra runtime dependencies."""
+    """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
 
     def __init__(
         self,
@@ -465,6 +572,12 @@ class AsyncAgentOSClient:
         timeout: float = 10.0,
     ) -> None:
         self._sync = AgentOSClient(base_url, token=token, timeout=timeout)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
 
     @classmethod
     def from_local_profile(
@@ -479,28 +592,43 @@ class AsyncAgentOSClient:
         instance._sync = sync
         return instance
 
+    async def live(self) -> Liveness:
+        return await asyncio.to_thread(self._sync.live)
+
     async def ready(self) -> Readiness:
         return await asyncio.to_thread(self._sync.ready)
 
+    async def get_workspace(self, workspace_id: str = "local") -> WorkspaceView:
+        return await asyncio.to_thread(self._sync.get_workspace, workspace_id)
+
+    async def list_workflows(self, *, limit: int = 100) -> list[WorkflowSummary]:
+        return await asyncio.to_thread(self._sync.list_workflows, limit=limit)
+
+    async def validate_workflow(
+        self, workflow_id: str, spec: WorkflowSpec | dict[str, Any] | str, *, yaml: bool = False
+    ) -> WorkflowRevision:
+        return await asyncio.to_thread(self._sync.validate_workflow, workflow_id, spec, yaml=yaml)
+
     async def publish_workflow(
-        self,
-        workflow_id: str,
-        spec: WorkflowSpec | dict[str, Any] | str,
-        *,
-        yaml: bool = False,
+        self, workflow_id: str, spec: WorkflowSpec | dict[str, Any] | str, *, yaml: bool = False
     ) -> WorkflowRevision:
         return await asyncio.to_thread(self._sync.publish_workflow, workflow_id, spec, yaml=yaml)
 
+    async def get_workflow(self, workflow_id: str, revision: str) -> WorkflowRevision:
+        return await asyncio.to_thread(self._sync.get_workflow, workflow_id, revision)
+
     async def submit_run(
-        self,
-        workflow_id: str,
-        revision: str,
-        *,
-        idempotency_key: str | None = None,
+        self, workflow_id: str, revision: str, *, idempotency_key: str | None = None
     ) -> RunView:
         return await asyncio.to_thread(
             self._sync.submit_run, workflow_id, revision, idempotency_key=idempotency_key
         )
+
+    async def list_runs(self, *, limit: int = 50) -> list[RunView]:
+        return await asyncio.to_thread(self._sync.list_runs, limit=limit)
+
+    async def get_run(self, run_id: str) -> RunView:
+        return await asyncio.to_thread(self._sync.get_run, run_id)
 
     async def wait_for_run(
         self,
@@ -518,11 +646,43 @@ class AsyncAgentOSClient:
             stop_on_approval=stop_on_approval,
         )
 
-    async def replay_run(self, run_id: str) -> ReplayResult:
-        return await asyncio.to_thread(self._sync.replay_run, run_id)
+    async def get_run_events(self, run_id: str) -> list[RunEvent]:
+        return await asyncio.to_thread(self._sync.get_run_events, run_id)
 
-    async def get_metrics(self) -> WorkspaceMetrics:
-        return await asyncio.to_thread(self._sync.get_metrics)
+    async def get_run_steps(self, run_id: str) -> list[StepView]:
+        return await asyncio.to_thread(self._sync.get_run_steps, run_id)
+
+    async def get_run_tools(self, run_id: str) -> list[ToolOperation]:
+        return await asyncio.to_thread(self._sync.get_run_tools, run_id)
+
+    async def cancel_run(self, run_id: str) -> RunView:
+        return await asyncio.to_thread(self._sync.cancel_run, run_id)
+
+    async def list_tools(self) -> list[ToolManifest]:
+        return await asyncio.to_thread(self._sync.list_tools)
+
+    async def list_mcp_servers(self) -> list[McpServerSummary]:
+        return await asyncio.to_thread(self._sync.list_mcp_servers)
+
+    async def list_memory(self, *, limit: int = 100) -> list[MemoryItem]:
+        return await asyncio.to_thread(self._sync.list_memory, limit=limit)
+
+    async def create_memory(self, write: MemoryWrite | dict[str, Any]) -> MemoryItem:
+        return await asyncio.to_thread(self._sync.create_memory, write)
+
+    async def search_memory(self, query: MemoryQuery | dict[str, Any]) -> MemoryResults:
+        return await asyncio.to_thread(self._sync.search_memory, query)
+
+    async def get_state(self, session_id: str) -> StateRevision:
+        return await asyncio.to_thread(self._sync.get_state, session_id)
+
+    async def get_state_history(self, session_id: str, *, limit: int = 50) -> list[StateRevision]:
+        return await asyncio.to_thread(self._sync.get_state_history, session_id, limit=limit)
+
+    async def patch_state(
+        self, session_id: str, patch: StatePatch | dict[str, Any]
+    ) -> StateRevision:
+        return await asyncio.to_thread(self._sync.patch_state, session_id, patch)
 
     async def list_approvals(
         self, status: ApprovalStatus | None = None
@@ -530,12 +690,71 @@ class AsyncAgentOSClient:
         return await asyncio.to_thread(self._sync.list_approvals, status)
 
     async def decide_approval(
-        self,
-        approval_id: str,
-        decision: Literal["approve", "deny"],
-        *,
-        reason: str | None = None,
+        self, approval_id: str, decision: Literal["approve", "deny"], *, reason: str | None = None
     ) -> ApprovalRequestView:
         return await asyncio.to_thread(
             self._sync.decide_approval, approval_id, decision, reason=reason
         )
+
+    async def list_artifacts(self, run_id: str | None = None) -> list[ArtifactView]:
+        return await asyncio.to_thread(self._sync.list_artifacts, run_id)
+
+    async def get_artifact(self, artifact_id: str) -> ArtifactView:
+        return await asyncio.to_thread(self._sync.get_artifact, artifact_id)
+
+    async def sandbox_status(self) -> SandboxStatus:
+        return await asyncio.to_thread(self._sync.sandbox_status)
+
+    async def sandbox_policy(self) -> SandboxPolicyView:
+        return await asyncio.to_thread(self._sync.sandbox_policy)
+
+    async def sandbox_check(self, check: SandboxCheckRequest | dict[str, Any]) -> PolicyDecision:
+        return await asyncio.to_thread(self._sync.sandbox_check, check)
+
+    async def run_eval_suite(self, suite: EvalSuiteRequest | dict[str, Any]) -> EvalRunView:
+        return await asyncio.to_thread(self._sync.run_eval_suite, suite)
+
+    async def list_eval_runs(self) -> list[EvalRunView]:
+        return await asyncio.to_thread(self._sync.list_eval_runs)
+
+    async def compare_evals(self, baseline_id: str, candidate_id: str) -> EvalComparisonView:
+        return await asyncio.to_thread(self._sync.compare_evals, baseline_id, candidate_id)
+
+    async def list_traces(
+        self, *, run_id: str | None = None, trace_id: str | None = None
+    ) -> list[SpanView]:
+        return await asyncio.to_thread(self._sync.list_traces, run_id=run_id, trace_id=trace_id)
+
+    async def export_otlp(self, trace_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.export_otlp, trace_id)
+
+    async def get_metrics(self) -> WorkspaceMetrics:
+        return await asyncio.to_thread(self._sync.get_metrics)
+
+    async def list_checkpoints(self, run_id: str) -> list[CheckpointView]:
+        return await asyncio.to_thread(self._sync.list_checkpoints, run_id)
+
+    async def replay_run(self, run_id: str) -> ReplayResult:
+        return await asyncio.to_thread(self._sync.replay_run, run_id)
+
+    async def fork_checkpoint(
+        self, checkpoint_id: str, *, idempotency_key: str | None = None
+    ) -> RunView:
+        return await asyncio.to_thread(
+            self._sync.fork_checkpoint, checkpoint_id, idempotency_key=idempotency_key
+        )
+
+    async def create_schedule(self, schedule: ScheduleCreate | dict[str, Any]) -> ScheduleView:
+        return await asyncio.to_thread(self._sync.create_schedule, schedule)
+
+    async def list_schedules(self) -> list[ScheduleView]:
+        return await asyncio.to_thread(self._sync.list_schedules)
+
+    async def trigger_schedule(self, schedule_id: str) -> RunView:
+        return await asyncio.to_thread(self._sync.trigger_schedule, schedule_id)
+
+    async def model_routes(self) -> list[ModelRoute]:
+        return await asyncio.to_thread(self._sync.model_routes)
+
+    async def model_budget(self) -> BudgetSnapshot:
+        return await asyncio.to_thread(self._sync.model_budget)
