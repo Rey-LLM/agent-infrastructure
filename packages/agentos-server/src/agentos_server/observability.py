@@ -31,7 +31,7 @@ from agentos_server.database import (
     workspace_artifacts,
 )
 from agentos_server.fixture import ChecklistModel, StepFailure, evaluate
-from agentos_server.guards import sanitize_attributes
+from agentos_server.guards import redact_secrets, sanitize_attributes
 from agentos_server.scheduler import now_ms
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -71,6 +71,7 @@ class TraceRepository:
     ) -> SpanView:
         span_id = uuid4().hex[:16]
         duration_ms = max(0, ended_at - started_at)
+        name = redact_secrets(name)
         clean_attrs = sanitize_attributes(dict(attributes or {}))
         await self._db.execute(
             trace_spans.insert().values(
@@ -121,7 +122,16 @@ class TraceRepository:
             max(1, min(limit, 500))
         )
         rows = (await self._db.execute(stmt)).mappings()
-        return [SpanView.model_validate(dict(row)) for row in rows]
+        return [
+            SpanView.model_validate(
+                dict(row)
+                | {
+                    "attributes": sanitize_attributes(row["attributes"]),
+                    "name": redact_secrets(row["name"]),
+                }
+            )
+            for row in rows
+        ]
 
     async def export_otlp(self, trace_id: str) -> dict[str, Any]:
         spans = await self.list_spans(trace_id=trace_id, limit=500)

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from agentos_server.database import enable_sqlite_wal, verify_sqlite_version
-from agentos_server.profile import LocalProfile, LocalProfileError
+from agentos_server.database import enable_sqlite_wal, metadata, schema_head, verify_sqlite_version
+from agentos_server.profile import LOCAL_WORKSPACE, LocalProfile, LocalProfileError
 
 
 def sha256_file(path: Path) -> str:
@@ -25,7 +26,11 @@ def backup_profile_database(profile: LocalProfile, output: Path) -> tuple[Path, 
     """Create a consistent online SQLite backup of the local profile database."""
     verify_sqlite_version()
     profile.check_database_files(required=True)
+    if output.is_symlink() or output.exists():
+        raise LocalProfileError("Choose a new backup path. Existing files are never overwritten.")
     target = output.resolve()
+    if target.parent == profile.directory and target.name.lower().startswith("agentos.sqlite3"):
+        raise LocalProfileError("Choose a backup path outside active database files.")
     target.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=target.parent, delete=False, suffix=".sqlite3.tmp") as tmp:
         tmp_path = Path(tmp.name)
@@ -38,40 +43,62 @@ def backup_profile_database(profile: LocalProfile, output: Path) -> tuple[Path, 
             check = dst.execute("PRAGMA quick_check").fetchone()
             if not check or check[0] != "ok":
                 raise LocalProfileError("Backup integrity check failed.")
-        tmp_path.replace(target)
+        # Atomically publish without clobbering a file created after the initial check.
+        os.link(tmp_path, target)
     finally:
         tmp_path.unlink(missing_ok=True)
     digest = sha256_file(target)
     return target, digest, target.stat().st_size
 
 
+def _validate_snapshot(path: Path) -> None:
+    """Validate the actual staged bytes, never the source or its sibling WAL."""
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise LocalProfileError("Backup failed SQLite integrity verification.")
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not set(metadata.tables).union({"alembic_version"}).issubset(tables):
+            raise LocalProfileError("Backup is not a complete AgentOS database.")
+        if db.execute("SELECT version_num FROM alembic_version").fetchall() != [(schema_head(),)]:
+            raise LocalProfileError("Backup schema does not match this AgentOS version.")
+        for table in metadata.tables.values():
+            actual = {row[1] for row in db.execute(f'PRAGMA table_info("{table.name}")')}
+            if not set(table.columns.keys()).issubset(actual):
+                raise LocalProfileError("Backup is missing required AgentOS columns.")
+        if not db.execute("SELECT 1 FROM workspaces WHERE id=?", (LOCAL_WORKSPACE,)).fetchone():
+            raise LocalProfileError("Backup lacks the local workspace.")
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise LocalProfileError("Backup contains broken references.")
+    enable_sqlite_wal(path)
+
+
 def restore_profile_database(profile: LocalProfile, source: Path, expected_sha256: str) -> str:
-    """Verify SHA-256 and SQLite integrity before replacing the profile database."""
+    """Caller holds the exclusive profile lock. No live files change before validation."""
     verify_sqlite_version()
-    if not source.is_file():
-        raise LocalProfileError("Backup file does not exist.")
-    actual_sha256 = sha256_file(source)
-    if actual_sha256 != expected_sha256.lower():
-        raise LocalProfileError("Backup SHA-256 digest mismatch. Restore aborted.")
-    with closing(sqlite3.connect(source, timeout=5)) as candidate:
-        check = candidate.execute("PRAGMA quick_check").fetchone()
-        if not check or check[0] != "ok":
-            raise LocalProfileError("Backup file failed SQLite integrity verification.")
     profile.ensure_directory(create=False)
-    # Remove stale WAL/SHM sidecar files before replacing the main DB under profile lock.
-    for sidecar in (
-        profile.database.with_suffix(".sqlite3-wal"),
-        profile.database.with_suffix(".sqlite3-shm"),
-        profile.database.with_suffix(".sqlite3-journal"),
-    ):
-        sidecar.unlink(missing_ok=True)
+    profile.read_token()
+    exists = profile.check_database_files(required=False)
+    if not source.is_file() or source.resolve() == profile.database:
+        raise LocalProfileError("Choose a separate backup file.")
     with NamedTemporaryFile(dir=profile.directory, delete=False, suffix=".restore") as tmp:
-        tmp_path = Path(tmp.name)
+        staged = Path(tmp.name)
     try:
-        shutil.copyfile(source, tmp_path)
-        tmp_path.replace(profile.database)
+        shutil.copyfile(source, staged)
+        actual = sha256_file(staged)
+        if actual != expected_sha256.lower():
+            raise LocalProfileError("Backup SHA-256 digest mismatch. Restore aborted.")
+        _validate_snapshot(staged)
+        if exists:
+            # Keep committed WAL pages even if the subsequent atomic rename fails.
+            with closing(sqlite3.connect(profile.database, timeout=5)) as current:
+                if current.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    raise LocalProfileError("Database is busy. Stop all readers before restoring.")
+        if any(
+            Path(str(profile.database) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")
+        ):
+            raise LocalProfileError("Unresolved database sidecars. Stop all readers and retry.")
+        staged.replace(profile.database)
     finally:
-        tmp_path.unlink(missing_ok=True)
-    enable_sqlite_wal(profile.database)
-    profile.check_database_files(required=True)
-    return actual_sha256
+        staged.unlink(missing_ok=True)
+    return actual

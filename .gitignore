@@ -229,3 +229,8 @@ agentos.sqlite3*
 profile.lock
 gateway.json
 plugins.json
+
+# Private maintainer material and local browser artifacts
+/OSS_APPLICATION_DRAFT.md
+/output/playwright/
+/.playwright-cli/

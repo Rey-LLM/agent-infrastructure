@@ -40,11 +40,11 @@ Hosted deployments verify signed JWTs (`HS256` or `RS256`) via `HostedIdentityCo
 
 ## Backup and restore runbook
 
-Stop the server before restoring a profile database. Online backups use SQLite's atomic backup API and compute a SHA-256 checksum:
+Stop the server for either CLI command. Choose a new file in a private directory on a filesystem supporting hard links. Keep the digest separately. Backup uses SQLite's snapshot API.
 
 ```console
 agentos db backup --data-dir <profile> --output backup.sqlite3 --json
 agentos db restore --data-dir <profile> --input backup.sqlite3 --sha256 <digest> --json
 ```
 
-Restores fail closed if the SHA-256 digest does not match or SQLite integrity verification fails.
+Restore requires an initialized profile, a standalone snapshot with the packaged migration head and its original trusted digest. Verification covers staged bytes, database integrity, required tables, columns, references and local workspace before replacement. Close other readers if the current WAL cannot be checkpointed. For an older backup, restore to a separate profile using its original version and migrate the copy before backing it up again.

@@ -26,6 +26,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from agentos_server.database import attempts, fixture_markers, runs
 from agentos_server.database import tool_operations as ops
 from agentos_server.fixture import RELEASE_NOTES, StepFailure
+from agentos_server.guards import detect_secrets
 from agentos_server.workflow import compile_workflow
 
 if TYPE_CHECKING:
@@ -388,6 +389,8 @@ class ToolBroker:
                         sort_keys=True,
                         separators=(",", ":"),
                     )
+                    if detect_secrets(report):
+                        raise StepFailure("secret_detected")
                     await ArtifactRepository(db, lease.key.workspace).publish(
                         lease.key.run_id,
                         lease.node.id,

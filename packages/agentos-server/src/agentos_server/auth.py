@@ -87,7 +87,7 @@ class JwtAuthenticator:
                     "verify_aud": True,
                 },
             )
-        except jwt.PyJWTError:
+        except (jwt.PyJWTError, TypeError, ValueError, OverflowError):
             raise AuthError(401, "unauthenticated", "A valid bearer token is required") from None
 
         workspace_id = claims.get("workspace_id")
@@ -98,6 +98,7 @@ class JwtAuthenticator:
             or not isinstance(actor_id, str)
             or not RESOURCE_PATTERN.fullmatch(workspace_id)
             or not RESOURCE_PATTERN.fullmatch(actor_id)
+            or not isinstance(role, str)
             or role not in ROLE_PERMISSIONS
         ):
             raise AuthError(401, "invalid_claims", "Token claims failed workspace validation")

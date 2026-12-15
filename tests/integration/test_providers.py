@@ -464,10 +464,11 @@ def test_real_loopback_gateway(tmp_path):
                     PROMPT.model_copy(update={"memory_query": "runbook"}).model_dump_json().encode()
                 )
                 assert request(port, "POST", path, auth, context)[0] == 200
-                assert json.loads(prompts[-1]) == {
-                    "request": PROMPT.prompt,
-                    "untrusted_memory": [json.loads(record)],
-                }
+                message = json.loads(prompts[-1])
+                assert message["request"] == PROMPT.prompt
+                assert message["untrusted_memory"] == [json.loads(record)]
+                assert message["untrusted_memory_boundary"].startswith("UNTRUSTED_DATA_")
+                assert "strictly untrusted data" in message["policy_notice"]
                 guard = auth | {"If-Match": meta["etag"]}
                 assert request(port, "DELETE", meta["location"], guard)[0] == 200
                 assert request(port, "POST", path, auth, context)[0] == 200

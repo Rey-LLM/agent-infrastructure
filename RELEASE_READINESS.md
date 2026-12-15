@@ -2,15 +2,9 @@
 
 ## Executive summary
 
-AgentOS `0.1.0rc1` implements and locally verifies all twelve architecture phases plus a comprehensive engineering hardening pass on Windows x64 (CPython 3.12.16, SQLite 3.55.0, disposable PostgreSQL 17, and Qdrant).
+AgentOS remains a release candidate. The table records evidence by subsystem. A passing test count measures executed scenarios only. See [audit findings](AUDIT_REPORT.md) and [current verification](DEVELOPMENT_STATUS.md) for the environment and scope.
 
-- **Offline integration & security suite**: **139 passed**, 0 failed (`pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"`).
-- **Disposable PostgreSQL 17 + Qdrant service suite**: **37 passed**, 0 failed (`scripts/test_postgres.py` with `AGENTOS_TEST_QDRANT_BIN`).
-- **Combined local test coverage**: **176 / 177 total tests passing (99.4%)**. The sole unexecuted test is `tests/integration/test_providers.py::test_configured_live_smoke`, which requires explicit paid-API authorization (`AGENTOS_LIVE_SMOKE=enabled`) and was intentionally not run without approval.
-- **Static analysis & packaging**: `ruff check .` (0 errors), `ruff format --check .` (108 files formatted), `mypy packages` (`strict = true`, 59 source files, 0 errors), `node --check` on UI JS (0 errors), `git diff --check` (0 errors), and isolated out-of-checkout wheel packaging & smoke test (`agentos-client==0.1.0rc1`, `agentos-server==0.1.0rc1`, `agentos-example-notes==1.0.0`, Alembic head `0011_schedule_cron_and_indexes`).
-
-> [!NOTE]
-> **Master prompt provenance**: No standalone `MASTER PROMPT` file exists in this repository or its Git history. All requirements were audited against `ARCHITECTURE.md`, `ROADMAP.md`, `DEVELOPMENT_STATUS.md`, `docs/security/threat-model.md`, `AGENTS.md`, and every item of the 12-part engineering hardening directive.
+The Windows baseline reproduced 139 offline tests and 37 local service tests. The only opt-in live model test requires separate authorization. No Linux sandbox backend is provisioned. A sandbox marker alone does not establish execution evidence.
 
 ---
 
@@ -28,7 +22,7 @@ AgentOS `0.1.0rc1` implements and locally verifies all twelve architecture phase
 | **Phase 8: Checkpoints, offline replay & scheduling** | Step-level checkpoints, idempotent fork/resume, zero-side-effect deterministic replay with status & finding diffs, interval and 5-field UTC cron schedules + manual trigger | Verified (SQLite + PG17) | `test_recovery_replay.py`, `test_hardening_security.py` |
 | **Phase 9: Zero-server-dep SDK & expanded CLI** | Sync `AgentOSClient` & async `AsyncAgentOSClient` with full v1 API parity, context managers, GET retry, and complete remote CLI subcommands; sole dependency is `pydantic` | Verified | `test_sdk_cli.py`, `test_hardening_security.py`, wheel metadata check |
 | **Phase 10: Local Web Dashboard & Visual DAG Studio** | Opt-in `--enable-ui` SPA at `/ui`, zero external CDNs, strict CSP (`script-src 'self'; style-src 'self'; frame-ancestors 'none'`), drag-and-drop SVG DAG editor, Node Inspector, preset templates, workflow library, live execution DAG, trace waterfall + OTLP download, approvals, evals, gateway, schedules, memory, sandbox tester | Verified (HTTP, CSP, JS syntax) | `test_ui.py`, `node --check app.js` |
-| **Phase 11: Hosted JWT/RBAC, backups & deployment** | Hosted mode (`--profile hosted --hosted-config` + PostgreSQL `AGENTOS_DATABASE_URL`), HS256/RS256 JWT verification, RBAC (`viewer`/`operator`/`admin`), multi-tenant PG17 isolation, atomic `agentos db backup`/`restore` with SHA-256 verification, non-root `Dockerfile` and `docker-compose.yml` | Verified (SQLite + PG17) | `test_operations_deployment.py`, `test_hardening_security.py` |
+| **Phase 11: Hosted JWT/RBAC, backups & deployment** | Hosted mode (`--profile hosted --hosted-config` + PostgreSQL `AGENTOS_DATABASE_URL`), HS256/RS256 JWT verification, RBAC (`viewer`/`operator`/`admin`), multi-tenant PG17 isolation, atomic `agentos db backup`/`restore` with SHA-256 verification, non-root `Dockerfile` and `docker-compose.yml` | API and backup tested, containers unverified | `test_operations_deployment.py`, `test_hardening_security.py` |
 | **Hardening: Secret protection & prompt-injection guards** | High-confidence secret rejection (`422 secret_detected`) on memory writes, automatic secret redaction in trace attributes and approval reasons, prompt-injection detection + nonce boundary framing + sanitized security trace spans | Verified | `test_hardening_security.py`, `test_providers.py` |
 | **Phase 12: Reference journey, examples & packaging** | Full end-to-end reference journey (approve, deny, restart, artifact, replay, evals, metrics), runnable examples (`approval-workflow`, `sdk-quickstart`, `plugin`, `release-review`), isolated `0.1.0rc1` wheel build & smoke | Verified | `test_release_readiness.py`, isolated wheel smoke |
 
@@ -36,7 +30,7 @@ AgentOS `0.1.0rc1` implements and locally verifies all twelve architecture phase
 
 ## Remaining limitations and release blockers for v0.1.0 GA
 
-These items are explicitly **not** fabricated and remain open before promoting `0.1.0rc1` to a production `0.1.0` GA release:
+The following checks remain open before a stable release.
 
 1. **Live Model Provider Smoke (`requires_live_provider`)**: `test_configured_live_smoke` was intentionally not executed to avoid unauthorized paid API spend. Run once with explicit operator budget authorization (`AGENTOS_LIVE_SMOKE=enabled`, `AGENTOS_LIVE_CONFIG=<one-call-capped-config>`).
 2. **Linux Sandbox Host Verification (`requires_sandbox`)**: `PolicyEnforcedSandbox` fails closed on Windows x64 and validates policy/arguments/Linux `bwrap` command construction, but live Linux kernel namespace execution (`bubblewrap` / OCI container isolation) must be verified on a provisioned Linux host before enabling untrusted code execution.
@@ -56,10 +50,10 @@ uv run --locked --all-packages mypy packages
 node --check packages/agentos-server/src/agentos_server/ui/app.js
 git diff --check
 
-# 2. Full offline test suite (139 tests)
+# 2. Offline test suite
 uv run --locked --all-packages pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"
 
-# 3. Full PostgreSQL 17 + Qdrant service lane (37 tests)
+# 3. PostgreSQL 17 + Qdrant service lane
 $env:AGENTOS_TEST_QDRANT_BIN = "<absolute-path-to-qdrant>"
 uv run --locked --all-packages python scripts/test_postgres.py --bin "<path-to-pg17-bin>"
 

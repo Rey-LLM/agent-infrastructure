@@ -8,7 +8,14 @@ from typing import Any
 
 # High-confidence credential patterns that must never be stored in memory, traces, or reasons.
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("pem_private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    (
+        "pem_private_key",
+        re.compile(
+            r"-----BEGIN (?P<label>[A-Z0-9 -]*PRIVATE KEY)-----.*?"
+            r"(?:-----END (?P=label)-----|\Z)",
+            re.DOTALL,
+        ),
+    ),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
     ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
@@ -55,9 +62,27 @@ def detect_secrets(text: str) -> list[str]:
     return [name for name, pattern in SECRET_PATTERNS if pattern.search(text)]
 
 
+def contains_secret(value: object) -> bool:
+    """Check validated, bounded DTO fields before JSON escaping can hide delimiters."""
+    if isinstance(value, str):
+        return bool(detect_secrets(value))
+    if isinstance(value, dict):
+        return any(contains_secret(k) or contains_secret(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(contains_secret(item) for item in value)
+    return False
+
+
 def redact_secrets(text: str) -> str:
     """Replace high-confidence credential substrings with a deterministic redaction marker."""
-    redacted = text
+    # Previous releases replaced only the PEM header. Hide remaining legacy payloads.
+    redacted = re.sub(
+        r"\[REDACTED:pem_private_key\](?:[ \t]*[\r\n]+).*?"
+        r"(?:-----END [A-Z0-9 -]*PRIVATE KEY-----|\Z)",
+        "[REDACTED:pem_private_key]",
+        text,
+        flags=re.DOTALL,
+    )
     for name, pattern in SECRET_PATTERNS:
         redacted = pattern.sub(f"[REDACTED:{name}]", redacted)
     return redacted
@@ -67,6 +92,8 @@ def sanitize_attributes(attributes: dict[str, str | int | bool]) -> dict[str, st
     """Redact any credential-shaped values from structured span or audit attributes."""
     cleaned: dict[str, str | int | bool] = {}
     for key, value in attributes.items():
+        if detect_secrets(key):
+            continue
         if isinstance(value, str):
             cleaned[key] = redact_secrets(value)
         else:

@@ -75,6 +75,13 @@ class PolicyEngine:
         return PolicyDecision(allowed=False, effect=effect, reason="unknown_effect")
 
 
+def _approval_view(record: dict[str, object]) -> ApprovalRequestView:
+    reason = record.get("reason")
+    if isinstance(reason, str):
+        record["reason"] = redact_secrets(reason)
+    return ApprovalRequestView.model_validate(record)
+
+
 class ApprovalRepository:
     def __init__(self, db: AsyncConnection, workspace_id: str) -> None:
         self._db = db
@@ -86,7 +93,7 @@ class ApprovalRepository:
             stmt = stmt.where(approvals.c.status == status)
         stmt = stmt.order_by(approvals.c.created_at.desc(), approvals.c.id)
         rows = (await self._db.execute(stmt)).mappings()
-        return [ApprovalRequestView.model_validate(dict(row)) for row in rows]
+        return [_approval_view(dict(row)) for row in rows]
 
     async def get(self, approval_id: str) -> ApprovalRequestView | None:
         row = (
@@ -101,7 +108,7 @@ class ApprovalRepository:
             .mappings()
             .one_or_none()
         )
-        return ApprovalRequestView.model_validate(dict(row)) if row is not None else None
+        return _approval_view(dict(row)) if row is not None else None
 
     async def has_approved_ancestor(self, run_id: str, node_ids: set[str]) -> bool:
         if not node_ids:
@@ -180,7 +187,7 @@ class ApprovalRepository:
             raise ApprovalError("approval_expired", "Approval request expired", 409)
 
         new_status: ApprovalStatus = "approved" if decision.decision == "approve" else "denied"
-        safe_reason = redact_secrets(decision.reason) if decision.reason is not None else None
+        safe_reason = redact_secrets(decision.reason)[:256] if decision.reason is not None else None
         await self._db.execute(
             approvals.update()
             .where(approvals.c.workspace_id == self._workspace, approvals.c.id == approval_id)

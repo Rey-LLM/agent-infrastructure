@@ -77,7 +77,7 @@ from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
-from agentos_server.guards import detect_secrets, frame_untrusted_memory
+from agentos_server.guards import contains_secret, frame_untrusted_memory
 from agentos_server.mcp_client import activate_mcp, load_mcp_config
 from agentos_server.mcp_server import create_streamable_http_manager
 from agentos_server.memory import Conflict, MemoryStore, Missing
@@ -193,9 +193,17 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
                         raise ValueError("Workflow too deeply nested")
                 if isinstance(event, CollectionEndEvent):
                     depth -= 1
-            return model.model_validate_json(json.dumps(parser.load(source), allow_nan=False))
-        json.loads(body, object_pairs_hook=unique_json_object)
-        return model.model_validate_json(body)
+            data = model.model_validate_json(json.dumps(parser.load(source), allow_nan=False))
+        else:
+            json.loads(body, object_pairs_hook=unique_json_object)
+            data = model.model_validate_json(body)
+        if isinstance(
+            data, (WorkflowSpec, StatePatch, MemoryWrite, EvalSuiteRequest, ScheduleCreate)
+        ) and contains_secret(data.model_dump()):
+            raise Denial(
+                422, "secret_detected", "Remove credentials and private keys before saving"
+            )
+        return data
     except (ValueError, RecursionError, TypeError, YAMLError):
         raise Denial(422, "invalid_request", "Request does not match the v1 schema") from None
 
@@ -1013,10 +1021,6 @@ def create_app(
         scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> MemoryItem:
         data = await read_json(request, MemoryWrite)
-        if detect_secrets(data.content):
-            raise Denial(
-                422, "secret_detected", "Do not store credentials or private keys in memory"
-            )
         async with engine.begin() as db:
             item = await MemoryStore(db, scope.workspace_id, scope.actor_id).create(data)
         response.headers["ETag"] = f'"{item.revision}"'
@@ -1072,10 +1076,6 @@ def create_app(
     ) -> MemoryItem:
         expected = expected_revision(request)
         data = await read_json(request, MemoryWrite)
-        if detect_secrets(data.content):
-            raise Denial(
-                422, "secret_detected", "Do not store credentials or private keys in memory"
-            )
         async with engine.begin() as db:
             item = await MemoryStore(db, scope.workspace_id, scope.actor_id).change(
                 item_id, expected, data
@@ -1137,7 +1137,7 @@ def create_app(
             query = MemoryQuery(query=data.memory_query, mode=data.memory_mode, limit=3)
             context = await retrieve(engine, scope.workspace_id, scope.actor_id, query, index)
             selected = [{"source": item.source, "content": item.content} for item in context.items]
-            envelope, signals = frame_untrusted_memory(data.prompt, selected, always_frame=False)
+            envelope, signals = frame_untrusted_memory(data.prompt, selected)
             if signals:
                 async with engine.begin() as db:
                     ts = await now_ms(db)
