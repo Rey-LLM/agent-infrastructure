@@ -1135,7 +1135,7 @@
         meta.className = "row-meta";
         const t = document.createElement("span");
         t.className = "row-title";
-        t.textContent = rt.route + " (" + rt.classification + ", " + rt.timeout_seconds + "s)";
+        t.textContent = rt.name + " (" + rt.classification + ", " + rt.timeout_seconds + "s)";
         const s = document.createElement("span");
         s.className = "row-sub";
         s.textContent = rt.candidates.map((c) => c.provider + ":" + c.model).join(" -> ");
