@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from agentos.workflows import ResourceId, RevisionId
 
-RunStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+RunStatus = Literal["queued", "running", "waiting_approval", "succeeded", "failed", "cancelled"]
 RunEventType = Literal[
     "run.queued",
     "run.succeeded",
@@ -18,6 +18,10 @@ RunEventType = Literal[
     "step.failed",
     "step.retry",
     "step.skipped",
+    "approval.requested",
+    "approval.approved",
+    "approval.denied",
+    "approval.expired",
 ]
 
 

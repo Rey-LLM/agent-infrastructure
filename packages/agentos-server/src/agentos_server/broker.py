@@ -42,7 +42,7 @@ class ToolSchemaDriftError(Exception):
 
 def manifest(
     name: str,
-    effect: Literal["read", "local_marker"],
+    effect: Literal["read", "local_marker", "workspace_artifact"],
     plugin: PluginManifest | None = None,
     mcp: McpToolManifest | None = None,
 ) -> ToolManifest:
@@ -72,6 +72,8 @@ NATIVE = {
     "read_notes": manifest("read_notes", "read"),
     "mark_review": manifest("mark_review", "local_marker"),
 }
+PUBLISH_REPORT = manifest("publish_report", "workspace_artifact")
+BUILTINS = NATIVE | {"publish_report": PUBLISH_REPORT}
 Handler = Callable[[ToolInput, str], Awaitable[ToolOutput]]
 
 
@@ -82,10 +84,16 @@ async def read_bundled_notes(arguments: ToolInput, operation_id: str) -> ToolOut
 class ToolRegistry:
     """Code-owned registrations. No discovery or runtime import from workflow data."""
 
-    def __init__(self, enabled: bool = True) -> None:
+    def __init__(self, enabled: bool = True, *, enable_artifacts: bool = False) -> None:
         self.handlers: dict[str, Handler] = dict.fromkeys(NATIVE, read_bundled_notes)
         self.enabled = enabled
         self.manifests = NATIVE.copy()
+        if enable_artifacts:
+            self.enable_artifacts()
+
+    def enable_artifacts(self) -> None:
+        self.manifests["publish_report"] = PUBLISH_REPORT
+        self.handlers["publish_report"] = read_bundled_notes
 
     def register(self, plugin: PluginManifest, handler: Handler) -> None:
         if plugin.name in self.manifests:
@@ -142,7 +150,7 @@ async def hold(db: AsyncConnection, lease: Claim, now: int) -> None:
         .order_by(ops.c.fence)
         .limit(1)
     )
-    pin = previous or lease.node.tool_revision or NATIVE[name].digest
+    pin = previous or lease.node.tool_revision or BUILTINS[name].digest
     identifier = digest([lease.key.workspace, lease.key.run_id, lease.node.id, name, pin, {}])
     await db.execute(
         ops.insert().values(
@@ -230,6 +238,22 @@ class ToolBroker:
                 or lease.node.tools != (row.tool,)
             ):
                 raise StepFailure("tool_denied")
+            if (
+                handler is not None
+                and self.registry.manifests[row.tool].effect == "workspace_artifact"
+            ):
+                from agentos_server.security import (
+                    ApprovalRepository,
+                    PolicyEngine,
+                    durable_approval_ancestors,
+                )
+
+                ancestors = durable_approval_ancestors(lease.spec, lease.node.id)
+                approved = await ApprovalRepository(db, lease.key.workspace).has_approved_ancestor(
+                    lease.key.run_id, ancestors
+                )
+                if not PolicyEngine.evaluate("workspace_artifact", approved=approved).allowed:
+                    handler = None
             if handler is None:
                 await db.execute(
                     ops.update()
@@ -288,6 +312,44 @@ class ToolBroker:
                     raise StepFailure("tool_unavailable")
                 if self.registry.manifests[row.tool].effect == "local_marker":
                     await self._mark(db, lease, receipt, now)
+                elif self.registry.manifests[row.tool].effect == "workspace_artifact":
+                    from agentos_server.security import (
+                        ApprovalRepository,
+                        ArtifactRepository,
+                        PolicyEngine,
+                        durable_approval_ancestors,
+                    )
+
+                    ancestors = durable_approval_ancestors(lease.spec, lease.node.id)
+                    approved = await ApprovalRepository(
+                        db, lease.key.workspace
+                    ).has_approved_ancestor(lease.key.run_id, ancestors)
+                    if not PolicyEngine.evaluate("workspace_artifact", approved=approved).allowed:
+                        raise StepFailure("tool_denied")
+                    findings = [
+                        item.model_dump(mode="json")
+                        for parent in lease.inputs
+                        for item in parent.findings
+                    ]
+                    failures = {k: v for parent in lease.inputs for k, v in parent.failures.items()}
+                    report = json.dumps(
+                        {
+                            "run_id": lease.key.run_id,
+                            "node_id": lease.node.id,
+                            "findings": findings,
+                            "failures": failures,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    await ArtifactRepository(db, lease.key.workspace).publish(
+                        lease.key.run_id,
+                        lease.node.id,
+                        receipt,
+                        f"report-{lease.key.run_id[:8]}.json",
+                        report,
+                        now,
+                    )
                 return result
         raise StepFailure(failure, retryable=failure == "tool_disconnected")
 

@@ -30,9 +30,16 @@ from agentos.models import (
     UsageAttempt,
 )
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
+from agentos.security import (
+    ApprovalDecision,
+    ApprovalRequestView,
+    ApprovalStatus,
+    ArtifactView,
+    SandboxStatus,
+)
 from agentos.tools import ToolManifest, ToolOperation
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
-from fastapi import Depends, FastAPI, Path, Request
+from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -59,7 +66,9 @@ from agentos_server.providers.config import GatewayConfig, ProviderError
 from agentos_server.providers.gateway import ModelGateway
 from agentos_server.providers.ledger import budget_snapshot, inspect_usage
 from agentos_server.run_repository import RunRejected, RunRepository
+from agentos_server.sandbox import PolicyEnforcedSandbox
 from agentos_server.scheduler import RunKey
+from agentos_server.security import ApprovalError, ApprovalRepository, ArtifactRepository
 from agentos_server.vector import Qdrant, project_loop, retrieve
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -166,12 +175,14 @@ def create_app(
     enable_plugins: bool = False,
     enable_mcp: bool = False,
     enable_mcp_server: bool = False,
+    enable_artifacts: bool = False,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
     valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
     engine = sqlite_engine(profile.database)
-    registry = ToolRegistry(enabled=not disable_fixture_tools)
+    registry = ToolRegistry(enabled=not disable_fixture_tools, enable_artifacts=enable_artifacts)
+    sandbox = PolicyEnforcedSandbox()
     if enable_plugins and registry.enabled:
         activate(profile, registry)
     mcp_config = load_mcp_config(profile) if (enable_mcp and registry.enabled) else None
@@ -581,6 +592,75 @@ def create_app(
     @app.exception_handler(Missing)
     async def missing(request: Request, _: Missing) -> JSONResponse:
         return problem(request, 404, "not_found", "Resource not found")
+
+    @app.exception_handler(ApprovalError)
+    async def approval_error(request: Request, exc: ApprovalError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
+    async def list_approvals(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        status: Annotated[ApprovalStatus | None, Query()] = None,
+    ) -> list[ApprovalRequestView]:
+        async with engine.connect() as db:
+            return await ApprovalRepository(db, scope.workspace_id).list(status=status)
+
+    @app.get("/api/v1/approvals/{approval_id}", response_model=ApprovalRequestView)
+    async def get_approval(
+        approval_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ApprovalRequestView:
+        async with engine.connect() as db:
+            item = await ApprovalRepository(db, scope.workspace_id).get(approval_id)
+        if item is None:
+            raise Denial(404, "not_found", "Approval request not found")
+        return item
+
+    @app.post(
+        "/api/v1/approvals/{approval_id}/decision",
+        response_model=ApprovalRequestView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": ApprovalDecision.model_json_schema()}},
+            }
+        },
+    )
+    async def decide_approval(
+        approval_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ApprovalRequestView:
+        decision = await read_json(request, ApprovalDecision)
+        async with engine.begin() as db:
+            return await ApprovalRepository(db, scope.workspace_id).decide(
+                approval_id, scope.actor_id, decision
+            )
+
+    @app.get("/api/v1/artifacts", response_model=list[ArtifactView])
+    async def list_artifacts(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        run_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}$")] = None,
+    ) -> list[ArtifactView]:
+        async with engine.connect() as db:
+            return await ArtifactRepository(db, scope.workspace_id).list(run_id=run_id)
+
+    @app.get("/api/v1/artifacts/{artifact_id}", response_model=ArtifactView)
+    async def get_artifact(
+        artifact_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ArtifactView:
+        async with engine.connect() as db:
+            item = await ArtifactRepository(db, scope.workspace_id).get(artifact_id)
+        if item is None:
+            raise Denial(404, "not_found", "Artifact not found")
+        return item
+
+    @app.get("/api/v1/sandbox/status", response_model=SandboxStatus)
+    async def sandbox_status(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> SandboxStatus:
+        return sandbox.status()
 
     def expected_revision(request: Request) -> int:
         values = request.headers.getlist("if-match")

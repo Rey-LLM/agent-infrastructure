@@ -10,20 +10,20 @@ from typing import Literal
 from uuid import uuid4
 
 from agentos.runs import AttemptView, FixtureResult, RunEventType, StepView
-from agentos.workflows import FixtureAgent, Join, Node, WorkflowSpec
+from agentos.workflows import Approval, FixtureAgent, Join, Node, WorkflowSpec
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
 from agentos_server import broker
-from agentos_server.database import attempts, jobs, run_events, runs, tool_operations
+from agentos_server.database import approvals, attempts, jobs, run_events, runs, tool_operations
 from agentos_server.fixture import StepFailure
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 
-ACTIVE = ("queued", "running")
-PENDING = ("blocked", "ready", "claimed")
+ACTIVE = ("queued", "running", "waiting_approval")
+PENDING = ("blocked", "ready", "claimed", "waiting_approval")
 LEASE_MS = 3000
 
 
@@ -106,7 +106,17 @@ class RunKey:
         )
 
     async def stop_jobs(self, db: AsyncConnection) -> None:
-        await broker.interrupt(db, broker.scope(self), await now_ms(db), "run_stopped")
+        now = await now_ms(db)
+        await broker.interrupt(db, broker.scope(self), now, "run_stopped")
+        await db.execute(
+            approvals.update()
+            .where(
+                approvals.c.workspace_id == self.workspace,
+                approvals.c.run_id == self.run_id,
+                approvals.c.status == "pending",
+            )
+            .values(status="cancelled", decided_at=now, reason="run_stopped")
+        )
         await db.execute(
             jobs.update()
             .where(self.steps, jobs.c.status.in_(PENDING))
@@ -115,7 +125,7 @@ class RunKey:
         await db.execute(
             attempts.update()
             .where(self.history, attempts.c.status == "claimed")
-            .values(status="cancelled", finished_at=await now_ms(db))
+            .values(status="cancelled", finished_at=now)
         )
 
     async def fail(self, db: AsyncConnection, error: str) -> None:
@@ -234,11 +244,21 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
         )
         .exists()
     )
+    expired_approval = (
+        select(approvals.c.id)
+        .where(
+            approvals.c.workspace_id == runs.c.workspace_id,
+            approvals.c.run_id == runs.c.id,
+            approvals.c.status == "pending",
+            approvals.c.expires_at <= now,
+        )
+        .exists()
+    )
     legacy = ~select(jobs.c.node_id).where(scope).exists()
     row = (
         await db.execute(
             select(runs)
-            .where(runs.c.status.in_(ACTIVE), or_(due, legacy))
+            .where(runs.c.status.in_(ACTIVE), or_(due, expired_approval, legacy))
             .order_by(runs.c.created_at, runs.c.id)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -258,6 +278,38 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
     if not await db.scalar(select(jobs.c.node_id).where(key.steps).limit(1)):
         await key.enqueue(db, spec)
     now = await now_ms(db)
+    expired_nodes = list(
+        await db.scalars(
+            select(approvals.c.node_id).where(
+                approvals.c.workspace_id == key.workspace,
+                approvals.c.run_id == key.run_id,
+                approvals.c.status == "pending",
+                approvals.c.expires_at <= now,
+            )
+        )
+    )
+    if expired_nodes:
+        await db.execute(
+            approvals.update()
+            .where(
+                approvals.c.workspace_id == key.workspace,
+                approvals.c.run_id == key.run_id,
+                approvals.c.node_id.in_(expired_nodes),
+                approvals.c.status == "pending",
+            )
+            .values(status="expired", decided_at=now, reason="approval_expired")
+        )
+        await db.execute(
+            jobs.update()
+            .where(
+                key.steps,
+                jobs.c.node_id.in_(expired_nodes),
+                jobs.c.status == "waiting_approval",
+            )
+            .values(status="ready", available_at=now)
+        )
+        for node_name in expired_nodes:
+            await key.event(db, "approval.expired", node_name)
     rows = (await db.execute(select(jobs).where(key.steps).order_by(jobs.c.position))).all()
     if rows[0].deadline <= now:
         await key.fail(db, "deadline_exceeded")
@@ -306,7 +358,7 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
             started_at=now,
         )
     )
-    if row.status == "queued":
+    if row.status in {"queued", "waiting_approval"}:
         await db.execute(runs.update().where(key.run).values(status="running"))
     await key.event(db, "step.claimed", job.node_id, fence)
     node = next(item for item in spec.nodes if item.id == job.node_id)
@@ -322,6 +374,100 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
             )
     spent = sum(item.result["tool_calls"] for item in rows if item.result)
     return Claim(key, node, owner, fence, spec, inputs, spec.max_tool_calls - spent, row.actor_id)
+
+
+async def check_durable_approval(
+    db: AsyncConnection, lease: Claim
+) -> Literal["waiting", "approved", "denied", "expired"]:
+    """Suspend a durable Approval node until decided, or return its settled status."""
+    assert isinstance(lease.node, Approval)
+    now = await lease.lock(db)
+    if now is None:
+        return "denied"
+    existing = (
+        (
+            await db.execute(
+                select(approvals).where(
+                    approvals.c.workspace_id == lease.key.workspace,
+                    approvals.c.run_id == lease.key.run_id,
+                    approvals.c.node_id == lease.node.id,
+                )
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if existing is None:
+        approval_id = uuid4().hex
+        await db.execute(
+            approvals.insert().values(
+                workspace_id=lease.key.workspace,
+                id=approval_id,
+                run_id=lease.key.run_id,
+                node_id=lease.node.id,
+                action=lease.node.action or lease.node.id,
+                requested_by=lease.actor_id,
+                status="pending",
+                created_at=now,
+                expires_at=now + lease.node.ttl_seconds * 1000,
+            )
+        )
+        await db.execute(
+            attempts.update()
+            .where(
+                lease.key.history,
+                attempts.c.node_id == lease.node.id,
+                attempts.c.fence == lease.fence,
+            )
+            .values(status="waiting", finished_at=now)
+        )
+        await db.execute(
+            jobs.update()
+            .where(lease.key.steps, jobs.c.node_id == lease.node.id)
+            .values(status="waiting_approval", owner=None, available_at=now)
+        )
+        other_active = await db.scalar(
+            select(jobs.c.node_id)
+            .where(lease.key.steps, jobs.c.status.in_(("ready", "claimed")))
+            .limit(1)
+        )
+        if other_active is None:
+            await db.execute(runs.update().where(lease.key.run).values(status="waiting_approval"))
+        await lease.key.event(db, "approval.requested", lease.node.id, lease.fence)
+        return "waiting"
+    status = str(existing["status"])
+    if status == "pending":
+        if int(existing["expires_at"]) <= now:
+            await db.execute(
+                approvals.update()
+                .where(
+                    approvals.c.workspace_id == lease.key.workspace,
+                    approvals.c.id == existing["id"],
+                )
+                .values(status="expired", decided_at=now, reason="approval_expired")
+            )
+            await lease.key.event(db, "approval.expired", lease.node.id, lease.fence)
+            return "expired"
+        await db.execute(
+            attempts.update()
+            .where(
+                lease.key.history,
+                attempts.c.node_id == lease.node.id,
+                attempts.c.fence == lease.fence,
+            )
+            .values(status="waiting", finished_at=now)
+        )
+        await db.execute(
+            jobs.update()
+            .where(lease.key.steps, jobs.c.node_id == lease.node.id)
+            .values(status="waiting_approval", owner=None, available_at=now)
+        )
+        return "waiting"
+    if status == "approved":
+        return "approved"
+    if status == "expired":
+        return "expired"
+    return "denied"
 
 
 async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | StepFailure) -> bool:

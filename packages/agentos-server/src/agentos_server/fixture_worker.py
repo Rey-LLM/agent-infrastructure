@@ -4,13 +4,14 @@ import asyncio
 from uuid import uuid4
 
 from agentos.memory import MemoryQuery
-from agentos.workflows import FixtureAgent
+from agentos.workflows import Approval, FixtureAgent
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agentos_server.broker import ToolBroker, ToolRegistry
 from agentos_server.diagnostics import emit
 from agentos_server.fixture import (
+    ApprovalPolicy,
     ChecklistModel,
     ClosedApprovals,
     FixtureModel,
@@ -18,7 +19,12 @@ from agentos_server.fixture import (
     evaluate,
 )
 from agentos_server.memory import MemoryStore
-from agentos_server.scheduler import LEASE_MS, claim, finish
+from agentos_server.scheduler import LEASE_MS, check_durable_approval, claim, finish
+
+
+class DurableApproved:
+    def authorized(self, node: Approval) -> bool:
+        return True
 
 
 async def run_one(
@@ -31,6 +37,19 @@ async def run_one(
     async with engine.begin() as db:
         if not await lease.reserve(db):
             return True
+        approval_policy: ApprovalPolicy = ClosedApprovals()
+        if isinstance(lease.node, Approval) and lease.node.mode == "durable":
+            decision = await check_durable_approval(db, lease)
+            if decision == "waiting":
+                return True
+            if decision == "approved":
+                approval_policy = DurableApproved()
+            elif decision == "expired":
+                await finish(db, lease, StepFailure("approval_expired"))
+                return True
+            else:
+                await finish(db, lease, StepFailure("approval_denied"))
+                return True
         context: tuple[str, ...] = ()
         if isinstance(lease.node, FixtureAgent) and lease.node.memory_query:
             store = MemoryStore(db, lease.key.workspace, lease.actor_id)
@@ -50,7 +69,7 @@ async def run_one(
                         lease.inputs,
                         model,
                         lease.remaining_tools,
-                        ClosedApprovals(),
+                        approval_policy,
                         memory=context,
                         tool_output=result,
                     )

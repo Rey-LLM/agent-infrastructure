@@ -36,7 +36,7 @@ class McpToolManifest(StrictInput):
 class ToolManifest(StrictInput):
     name: ResourceId
     version: int
-    effect: Literal["read", "local_marker"]
+    effect: Literal["read", "local_marker", "workspace_artifact"]
     digest: RevisionId
     enabled: bool
     plugin: PluginManifest | None = None

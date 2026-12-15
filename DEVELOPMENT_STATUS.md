@@ -2,11 +2,11 @@
 
 ## Current phase and Git
 
-Phase 5 is complete; proceeding to Phase 6 (durable approvals, policy gating, artifact store, and sandbox boundary). Main includes Phase 2 at 60950db, Phase 3 at eb9a364, Phase 4 at 1735715, the native broker at 4434429, trusted plugins at 3eb898f, gateway inspection at 555868a, and scoped MCP client/server transports. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Phase 6 is complete; proceeding to Phase 7 (evaluations, tracing, and observability analytics). Main includes Phases 1–5 plus Phase 6 durable approvals, workspace artifact store, policy gating, and fail-closed sandbox boundary. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
-Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate`. The packaged Alembic head is `0007_tool_operations`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
+Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate`. The packaged Alembic head is `0008_approvals_artifacts`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
 
 ## Verified entry points
 
@@ -18,6 +18,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - The [native broker](docs/tool-broker.md) handles a read and a local SQL marker with held intents, dispatch checks, pinned manifests, fenced receipts and operator disablement. Inspect the tool catalog and run operations via authenticated HTTP.
 - [Trusted read plugins](examples/plugin/README.md) require explicit activation, owner-only approvals and pinned workflow manifests. The sample ships as a separate package.
 - Scoped [MCP client and server transports](docs/tool-broker.md) use the official MCP SDK (`mcp`) over stdio and authenticated loopback Streamable HTTP (`/mcp`). Clients require `--enable-mcp` and owner-only `mcp.json` with pinned tool schema digests, re-verifying schemas before every dispatch and denying drift or revocation. Servers require `--enable-mcp-server` or `agentos mcp-serve`.
+- Durable approvals (`mode: "durable"`), effect-class policy checks, approval-gated workspace artifact publication (`publish_report` with `--enable-artifacts`), and a fail-closed sandbox boundary (`/api/v1/approvals`, `/api/v1/artifacts`, `/api/v1/sandbox/status`) persist across restarts and record audit trails.
 
 ## Verification
 
@@ -25,11 +26,11 @@ Commands below ran locally with CPython 3.12.16 and 3.13.18, SQLite 3.55.0 and d
 
 | Gate | Result |
 | --- | --- |
-| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 109 passed on CPython 3.12.16, including 56 gateway, 9 native broker, 8 plugin, and 8 MCP (stdio + Streamable HTTP) checks. Real CLI and loopback demo, guarded network, restart, cancellation, upgrade, YAML and graph validation. |
-| `python scripts/test_postgres.py --bin <local-bin>` | Exit 0, 30 passed on 3.12.16 with `AGENTOS_TEST_QDRANT_BIN` set to Qdrant 1.20.3 (prior lane baseline; MCP sqlite/postgres fixture parameterized for PostgreSQL lane). |
-| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 44 source files. |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 114 passed on CPython 3.12.16, including 56 gateway, 9 native broker, 8 plugin, 8 MCP, and 5 Phase 6 security/approval/artifact/sandbox checks. |
+| `python scripts/test_postgres.py --bin <local-bin>` | Exit 0, 30 passed on 3.12.16 with `AGENTOS_TEST_QDRANT_BIN` set to Qdrant 1.20.3 (prior lane baseline; MCP and Phase 6 approval tests parameterized for PostgreSQL). |
+| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 48 source files. |
 | Build and install client, server and sample wheels using the [isolated smoke procedure](examples/plugin/README.md) | Exit 0. Imported gateway and memory modules, checked package data, ran init, demo and doctor away from the checkout. Two model calls, eight ordered events, no provider. Installed plugin succeeded, restart without activation rejected the pinned revision. |
 
 ## Open gates and next task
 
-Proceed to Phase 6: durable workflow approvals (`Approval` nodes), policy-gated side effects with workspace artifact store (`publish_report`), and fail-closed sandbox executor contracts. Remote unauthenticated MCP, live provider billing evidence, hosted identity, and non-Windows compatibility remain gated. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Proceed to Phase 7: evaluation datasets and harness, structured tracing/spans, and workspace analytics/metrics endpoints. Remote unauthenticated MCP, live provider billing evidence, provisioned Linux sandbox host verification, and non-Windows compatibility remain gated. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

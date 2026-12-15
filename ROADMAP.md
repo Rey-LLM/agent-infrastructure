@@ -9,7 +9,8 @@
 | Implemented | Phase 5 native broker, versioned manifests and optional schema pins, held operations, fenced receipts, local reads and deduplicated fixture markers. |
 | Implemented | Phase 5 explicitly activated trusted Python entry points for read-only fixture tools. The installed sample exercises invocation, pinning and deactivation. |
 | Implemented | Phase 5 scoped MCP client and server transports (stdio and authenticated loopback Streamable HTTP) using the official MCP SDK with negotiated lifecycle, pinned schema validation, drift denial, revocation and disconnect recovery tests. |
-| Next | Phase 6 durable approvals, workspace artifact store, policy gating, and sandbox execution boundary. |
+| Implemented | Phase 6 durable workflow approvals, effect-class policy engine, approval-gated workspace artifact store (`publish_report`), and fail-closed sandbox execution boundary. |
+| Next | Phase 7 evaluations harness, structured tracing, and observability analytics. |
 | Gated | Hosted HTTP needs verified identity and workspace authorization. Live provider checks, remote MCP, untrusted plugins, approval-gated tool effects, sandbox execution, and semantic memory need separate policy and operating checks. |
 | Planned | Evaluations, observability, scheduling, checkpoint and replay, SDK expansion, dashboard and visual editing, deployment and release readiness. |
 | Deferred beyond initial release | Managed SaaS, distributed consensus, a public plugin marketplace, cross-region active-active operation, arbitrary shell tools, and live migration of runs between storage profiles. |

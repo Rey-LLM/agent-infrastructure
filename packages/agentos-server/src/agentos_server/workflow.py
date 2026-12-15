@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
-from agentos.workflows import FixtureAgent, Join, WorkflowSpec
+from agentos.workflows import Approval, FixtureAgent, Join, WorkflowSpec
 
 
 class InvalidWorkflow(ValueError):
@@ -70,6 +70,28 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
         raise InvalidWorkflow("tool_budget", "Workflow exceeds its declared tool call limit")
     if calls > spec.max_model_calls:
         raise InvalidWorkflow("model_budget", "Workflow exceeds its declared model call limit")
+
+    by_id = {node.id: node for node in spec.nodes}
+    for node in spec.nodes:
+        if isinstance(node, FixtureAgent) and "publish_report" in node.tools:
+            visited: set[str] = set()
+            stack = list(node.depends_on)
+            has_approval = False
+            while stack:
+                current = stack.pop()
+                if current in visited:
+                    continue
+                visited.add(current)
+                parent = by_id[current]
+                if isinstance(parent, Approval) and parent.mode == "durable":
+                    has_approval = True
+                    break
+                stack.extend(parent.depends_on)
+            if not has_approval:
+                raise InvalidWorkflow(
+                    "approval_required",
+                    "publish_report requires a durable approval ancestor",
+                )
 
     canonical = json.dumps(
         spec.model_dump(mode="json", exclude_defaults=True),

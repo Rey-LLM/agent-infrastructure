@@ -39,3 +39,9 @@ SQL owns private [memory records and session revisions](docs/memory.md). A proje
 The [tool broker](docs/tool-broker.md) shares the scheduler's per-run lock. Reservation inserts the held operation in the claim's attempt. Dispatch commits before handler invocation, and successful completion requires the corresponding durable receipt. A stable operation identifier deduplicates the optional SQL marker across attempts. The public tool endpoints expose manifests and history. Model proposals remain data.
 
 [Trusted plugins](examples/plugin/README.md) are opt-in, installed Python entry points. The server validates all operator approvals before loading required read-only handlers. A plugin's source digest and provenance contribute to the pinned tool manifest. Plugins execute with server privileges.
+
+Scoped [MCP transports](docs/tool-broker.md) use the official MCP SDK over stdio and authenticated loopback Streamable HTTP (`/mcp`). Clients require `--enable-mcp` and owner-only `mcp.json` with pinned tool schema digests, re-verifying schemas before every dispatch.
+
+## Durable approvals, artifacts, and sandbox boundary
+
+Durable `Approval` nodes (`mode: "durable"`) suspend workflow steps until an authenticated workspace principal approves or denies the request via `/api/v1/approvals/{approval_id}/decision` (or TTL expires). Approval-gated `workspace_artifact` tools (`publish_report` with `--enable-artifacts`) require a durable approval ancestor in the workflow DAG and a verified `approved` record at both dispatch and receipt commit, writing deduplicated SHA-256-hashed reports to `workspace_artifacts`. Untrusted execution uses a fail-closed [sandbox policy boundary](docs/security/approvals.md).

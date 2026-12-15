@@ -23,7 +23,9 @@ class FixtureAgent(Step):
 
     kind: Literal["fixture_agent"]
     tools: Annotated[
-        tuple[Literal["read_notes", "mark_review"] | PluginName | McpToolName, ...],
+        tuple[
+            Literal["read_notes", "mark_review", "publish_report"] | PluginName | McpToolName, ...
+        ],
         Field(max_length=1),
     ] = ()
     tool_revision: RevisionId | None = None
@@ -50,6 +52,9 @@ class FanOut(Step):
 
 class Approval(Step):
     kind: Literal["approval"]
+    mode: Literal["closed", "durable"] = "closed"
+    action: ResourceId | None = None
+    ttl_seconds: Annotated[int, Field(ge=1, le=86400)] = 3600
 
 
 Node = Annotated[FixtureAgent | Join | Transform | FanOut | Approval, Field(discriminator="kind")]
