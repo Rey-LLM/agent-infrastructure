@@ -35,8 +35,14 @@ Submit the revision as a run. Inspect `GET /api/v1/runs/{run_id}/tools` for its 
 3. Invoke outside SQL with a two-second limit. Validate the bounded reply, recheck authorization and ownership, and atomically commit the receipt and optional marker. A successful step requires a reservation and any mandatory receipt. A retry after receipt commit uses the same operation ID, keeping a single marker.
 4. Cancellation and lease expiry cancel held work and mark outstanding dispatched work unknown. Stale workers cannot finalize a receipt or write a marker. Only these reviewed, retry-safe fixture operations are supported.
 
-The Model Gateway returns proposals to its caller. It has no route to invoke the broker. MCP, arbitrary commands and external effects remain disabled in this profile.
+The Model Gateway returns proposals to its caller. It has no route to invoke the broker. Arbitrary commands and approval-free external effects remain disabled in this profile.
+
+## Scoped MCP client and server transports
+
+Start the server with `--enable-mcp` and a private owner-only `mcp.json` in the profile directory to connect approved local `stdio` or loopback `streamable_http` (`http://127.0.0.1:<port>/...`) MCP servers using the official MCP SDK. Each tool entry must declare a `mcp_<name>` local alias, remote tool name, and pinned SHA-256 of the tool's name, description, and input schema. Workflows invoking `mcp_*` tools must pin the tool's manifest digest via `tool_revision`. The broker re-verifies the remote schema before every dispatch and denies changed or missing tools without invoking them.
+
+Start the server with `--enable-mcp-server` to expose an authenticated, workspace-scoped, read-only Streamable HTTP MCP endpoint at `/mcp` behind the same Host, Origin, no-proxy, and bearer-token controls as the v1 API. Run `agentos mcp-serve --profile local` to expose the same read-only tools over stdio.
 
 ## Verification
 
-Use `uv run --locked --all-packages pytest -m "mcp_tools and not requires_services"` and the [disposable PostgreSQL lane](../CONTRIBUTING.md). These tests cover native broker behavior and trusted plugin activation. They do not exercise MCP.
+Use `uv run --locked --all-packages pytest -m "mcp_tools and not requires_services"` and the [disposable PostgreSQL lane](../CONTRIBUTING.md). These tests cover native broker behavior, trusted plugin activation, and scoped MCP stdio and Streamable HTTP transports.

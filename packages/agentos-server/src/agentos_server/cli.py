@@ -17,6 +17,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentos_server.api import create_app
+from agentos_server.broker import ToolRegistry
 from agentos_server.database import (
     enable_sqlite_wal,
     local_storage_ready,
@@ -28,7 +29,8 @@ from agentos_server.database import (
 )
 from agentos_server.demo import run_demo
 from agentos_server.diagnostics import emit
-from agentos_server.profile import LOCAL_BIND, LocalProfile, LocalProfileError
+from agentos_server.mcp_server import serve_stdio
+from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile, LocalProfileError
 from agentos_server.providers.config import load_config
 
 FAILURE = 5
@@ -61,6 +63,16 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
         action="store_true",
         help="Load approved local tools from private plugins.json",
     )
+    serve.add_argument(
+        "--enable-mcp",
+        action="store_true",
+        help="Connect approved MCP tool servers from private mcp.json",
+    )
+    serve.add_argument(
+        "--enable-mcp-server",
+        action="store_true",
+        help="Expose authenticated read-only Streamable HTTP MCP server at /mcp",
+    )
     serve.add_argument("--qdrant-port", type=int, help="Use a dedicated loopback Qdrant service")
     serve.add_argument(
         "--enable-gateway",
@@ -69,6 +81,8 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     )
     serve.add_argument("--host", default=LOCAL_BIND, help="Local bind must be 127.0.0.1")
     serve.add_argument("--port", type=int, default=8765, help="Local API port (0 chooses a port)")
+    mcp_serve = commands.add_parser("mcp-serve", help="Run a local stdio MCP server")
+    _profile_options(mcp_serve, output=False)
     args = parser.parse_args(argv)
     if args.profile == "hosted":
         parser.error("Hosted profile requires hosted identity and deployment verification.")
@@ -140,6 +154,8 @@ def _local_server(
     qdrant_port: int | None = None,
     disable_fixture_tools: bool = False,
     enable_plugins: bool = False,
+    enable_mcp: bool = False,
+    enable_mcp_server: bool = False,
 ) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
@@ -151,6 +167,8 @@ def _local_server(
                 qdrant_port,
                 disable_fixture_tools,
                 enable_plugins,
+                enable_mcp,
+                enable_mcp_server,
             ),
             host=LOCAL_BIND,
             port=port,
@@ -173,6 +191,8 @@ def _serve(
     qdrant_port: int | None,
     disable_fixture_tools: bool,
     enable_plugins: bool,
+    enable_mcp: bool,
+    enable_mcp_server: bool,
 ) -> int:
     _require_storage(profile)
     with _bind_loopback(port) as listener:
@@ -185,11 +205,24 @@ def _serve(
             qdrant_port=qdrant_port,
             disable_fixture_tools=disable_fixture_tools,
             enable_plugins=enable_plugins,
+            enable_mcp=enable_mcp,
+            enable_mcp_server=enable_mcp_server,
         )
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
     if not server.started:
         raise LocalProfileError("The local API failed to start.")
+    return 0
+
+
+def _mcp_serve(profile: LocalProfile) -> int:
+    _require_storage(profile)
+
+    async def run() -> None:
+        async with storage(sqlite_engine(profile.database)) as engine:
+            await serve_stdio(engine, ToolRegistry(), LOCAL_WORKSPACE, "local-owner")
+
+    asyncio.run(run())
     return 0
 
 
@@ -235,7 +268,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
                     args.qdrant_port,
                     args.disable_fixture_tools,
                     args.enable_plugins,
+                    args.enable_mcp,
+                    args.enable_mcp_server,
                 )
+            if args.command == "mcp-serve":
+                return _mcp_serve(profile)
             if args.command == "demo":
                 return _demo(profile, args.json)
             profile.provision_token()

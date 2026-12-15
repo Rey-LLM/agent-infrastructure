@@ -8,7 +8,14 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal
 
-from agentos.tools import PluginManifest, ToolInput, ToolManifest, ToolOperation, ToolOutput
+from agentos.tools import (
+    McpToolManifest,
+    PluginManifest,
+    ToolInput,
+    ToolManifest,
+    ToolOperation,
+    ToolOutput,
+)
 from agentos.workflows import FixtureAgent
 from pydantic import ValidationError
 from sqlalchemy import and_, case, select
@@ -29,10 +36,17 @@ def digest(data: object) -> str:
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
 
 
+class ToolSchemaDriftError(Exception):
+    """Raised when a remote MCP tool schema changes between approval and dispatch."""
+
+
 def manifest(
-    name: str, effect: Literal["read", "local_marker"], plugin: PluginManifest | None = None
+    name: str,
+    effect: Literal["read", "local_marker"],
+    plugin: PluginManifest | None = None,
+    mcp: McpToolManifest | None = None,
 ) -> ToolManifest:
-    contract = {
+    contract: dict[str, object] = {
         "name": name,
         "effect": effect,
         "version": 1,
@@ -41,8 +55,16 @@ def manifest(
     }
     if plugin:
         contract["plugin"] = plugin.model_dump(mode="json")
+    if mcp:
+        contract["mcp"] = mcp.model_dump(mode="json")
     return ToolManifest(
-        name=name, effect=effect, version=1, digest=digest(contract), enabled=True, plugin=plugin
+        name=name,
+        effect=effect,
+        version=1,
+        digest=digest(contract),
+        enabled=True,
+        plugin=plugin,
+        mcp=mcp,
     )
 
 
@@ -68,8 +90,17 @@ class ToolRegistry:
     def register(self, plugin: PluginManifest, handler: Handler) -> None:
         if plugin.name in self.manifests:
             raise ValueError("Duplicate tool")
-        self.manifests[plugin.name] = manifest(plugin.name, "read", plugin)
+        self.manifests[plugin.name] = manifest(plugin.name, "read", plugin=plugin)
         self.handlers[plugin.name] = handler
+
+    def register_mcp(self, mcp: McpToolManifest, handler: Handler) -> None:
+        if mcp.name in self.manifests:
+            raise ValueError("Duplicate tool")
+        self.manifests[mcp.name] = manifest(mcp.name, "read", mcp=mcp)
+        self.handlers[mcp.name] = handler
+
+    def revoke(self, name: str) -> None:
+        self.handlers.pop(name, None)
 
     def catalog(self) -> list[ToolManifest]:
         return [
@@ -214,10 +245,13 @@ class ToolBroker:
 
         result: ToolOutput | None = None
         failure = "invalid_tool_output"
+        timeout_seconds = 5 if self.registry.manifests[row.tool].mcp is not None else 2
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(timeout_seconds):
                 response = await handler(ToolInput(), row.operation_id)
                 result = ToolOutput.model_validate(response.model_dump())
+        except ToolSchemaDriftError:
+            failure = "tool_denied"
         except (TimeoutError, OSError):
             failure = "tool_disconnected"
         except (ValidationError, AttributeError, TypeError, ValueError):

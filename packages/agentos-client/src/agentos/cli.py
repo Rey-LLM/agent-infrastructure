@@ -7,7 +7,7 @@ from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import cast
 
 FAILURE = 5
-COMMANDS = {"init", "doctor", "db", "serve", "demo"}
+COMMANDS = {"init", "doctor", "db", "serve", "demo", "mcp-serve"}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -15,7 +15,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args or args[0] not in COMMANDS:
         parser = argparse.ArgumentParser(prog="agentos", description="AgentOS command line")
         parser.add_argument("--version", action="version", version=version("agentos-client"))
-        parser.epilog = "Local commands: init, doctor, db migrate, serve, demo."
+        parser.epilog = "Local commands: init, doctor, db migrate, serve, demo, mcp-serve."
         if args:
             parser.parse_args(args)
         else:

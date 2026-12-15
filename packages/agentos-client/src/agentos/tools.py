@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from agentos.models import StrictInput
-from agentos.workflows import PluginName, ResourceId, RevisionId
+from agentos.workflows import McpToolName, PluginName, ResourceId, RevisionId
 
 
 class ToolInput(StrictInput):
@@ -25,6 +25,14 @@ class PluginManifest(StrictInput):
     source_sha256: RevisionId
 
 
+class McpToolManifest(StrictInput):
+    name: McpToolName
+    server: ResourceId
+    transport: Literal["stdio", "streamable_http"]
+    remote_tool: Annotated[str, Field(pattern=r"^[a-zA-Z0-9._:-]{1,64}$")]
+    schema_sha256: RevisionId
+
+
 class ToolManifest(StrictInput):
     name: ResourceId
     version: int
@@ -32,6 +40,7 @@ class ToolManifest(StrictInput):
     digest: RevisionId
     enabled: bool
     plugin: PluginManifest | None = None
+    mcp: McpToolManifest | None = None
 
 
 class ToolOperation(StrictInput):

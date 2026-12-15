@@ -6,7 +6,7 @@ import hmac
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import uuid4
@@ -43,11 +43,15 @@ from ruamel.yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEv
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
+from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
+from agentos_server.mcp_client import activate_mcp, load_mcp_config
+from agentos_server.mcp_server import create_streamable_http_manager
 from agentos_server.memory import Conflict, MemoryStore, Missing
 from agentos_server.plugins import activate
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
@@ -160,6 +164,8 @@ def create_app(
     qdrant_port: int | None = None,
     disable_fixture_tools: bool = False,
     enable_plugins: bool = False,
+    enable_mcp: bool = False,
+    enable_mcp_server: bool = False,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
@@ -168,12 +174,24 @@ def create_app(
     registry = ToolRegistry(enabled=not disable_fixture_tools)
     if enable_plugins and registry.enabled:
         activate(profile, registry)
+    mcp_config = load_mcp_config(profile) if (enable_mcp and registry.enabled) else None
+    mcp_manager = (
+        create_streamable_http_manager(engine, registry, LOCAL_WORKSPACE, "local-owner")
+        if enable_mcp_server
+        else None
+    )
     index = Qdrant(qdrant_port) if qdrant_port else None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
-        async with storage(engine), asyncio.TaskGroup() as tasks:
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(storage(engine))
+            if mcp_config is not None:
+                await activate_mcp(mcp_config, registry)
+            if mcp_manager is not None:
+                await stack.enter_async_context(mcp_manager.run())
+            tasks = await stack.enter_async_context(asyncio.TaskGroup())
             tasks.create_task(work_fixtures(engine, stop, registry))
             tasks.create_task(project_loop(engine, index, stop))
             try:
@@ -516,6 +534,43 @@ def create_app(
             if await RunRepository(connection, scope.workspace_id).get(run_id) is None:
                 raise Denial(404, "not_found", "Run not found")
             return await inspect_tools(connection, RunKey(scope.workspace_id, run_id))
+
+    if mcp_manager is not None:
+        manager = mcp_manager
+
+        class McpEndpoint:
+            async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+                request = Request(scope, receive)
+                auth_headers = request.headers.getlist("authorization")
+                raw_header = auth_headers[0] if len(auth_headers) == 1 else ""
+                scheme, _, creds = raw_header.partition(" ")
+                if (
+                    scheme.lower() != "bearer"
+                    or len(creds) != 43
+                    or not creds.isascii()
+                    or not hmac.compare_digest(
+                        token_digest, hashlib.sha256(creds.encode("ascii")).digest()
+                    )
+                ):
+                    resp = problem(
+                        request,
+                        401,
+                        "unauthenticated",
+                        "A valid local bearer credential is required",
+                        AUTH_CHALLENGE,
+                    )
+                    await resp(scope, receive, send)
+                    return
+                await manager.handle_request(scope, receive, send)
+
+        app.router.routes.append(
+            Route(
+                "/mcp",
+                endpoint=McpEndpoint(),
+                methods=["GET", "POST", "DELETE"],
+                include_in_schema=False,
+            )
+        )
 
     @app.exception_handler(Conflict)
     async def conflict(request: Request, _: Conflict) -> JSONResponse:
