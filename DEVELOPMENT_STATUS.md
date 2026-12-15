@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Phase 11 is complete; proceeding to Phase 12 (end-to-end reference journey, isolated wheel packaging smoke, and release readiness). Main includes Phases 1–10 plus Phase 11 hosted JWT/RBAC verification, verified backup/restore CLI, and container deployment artifacts. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Phases 1–12 are implemented and verified locally on Windows x64 (`0.1.0a1` release readiness). Main preserves all prior Codex foundations (Phases 1–4, native broker at `4434429`, trusted plugins at `3eb898f`, gateway inspection at `555868a`) and adds Phases 5–12 (scoped MCP client/server transports, durable approvals and artifact store, fail-closed sandbox, offline evaluations and OTLP tracing, checkpoints/replay/schedules, zero-server-dep SDK and expanded CLI, opt-in local dashboard and visual DAG editor, hosted JWT/RBAC, verified DB backup/restore, container deployment, and full reference journey release verification). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -31,11 +31,11 @@ Commands below ran locally with CPython 3.12.16 and 3.13.18, SQLite 3.55.0 and d
 
 | Gate | Result |
 | --- | --- |
-| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 116 passed on CPython 3.12.16, including 56 gateway, 9 native broker, 8 plugin, 8 MCP, 5 security/approval, and 2 Phase 7 evaluation/tracing/metrics checks. |
-| `python scripts/test_postgres.py --bin <local-bin>` | Exit 0, 30 passed on 3.12.16 with `AGENTOS_TEST_QDRANT_BIN` set to Qdrant 1.20.3 (prior lane baseline; MCP, approval, and observability tests parameterized for PostgreSQL). |
-| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 57 source files. |
-| Build and install client, server and sample wheels using the [isolated smoke procedure](examples/plugin/README.md) | Exit 0. Imported gateway and memory modules, checked package data, ran init, demo and doctor away from the checkout. Two model calls, eight ordered events, no provider. Installed plugin succeeded, restart without activation rejected the pinned revision. |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 127 passed on CPython 3.12.16 (36 service/live/sandbox-marked tests deselected), covering Phases 1–12: foundation, scheduler/leases, 56 gateway, memory, native broker, plugins, MCP stdio & Streamable HTTP, durable approvals & artifacts, fail-closed sandbox, evals/OTLP/metrics, checkpoints/replay/schedules, SDK/CLI, opt-in UI, hosted JWT/RBAC, DB backup/restore, and full reference journey release checks. |
+| `python scripts/test_postgres.py --bin <local-bin>` | Prior baseline exit 0 (30 passed with PostgreSQL 17.12 and Qdrant 1.20.3); new MCP, approval, observability, and recovery suites are parameterized for PostgreSQL and require local `initdb`/`pg_ctl`/`createdb` binaries to execute the service lane. |
+| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. 101 files formatted; strict type checking covered 57 source files. |
+| Build and install client, server and sample wheels using the [isolated smoke procedure](examples/plugin/README.md) | Exit 0. Built `agentos-client`, `agentos-server`, and `agentos-example-notes` wheels, installed into a fresh venv away from the checkout, initialized schema `0010_checkpoints_schedules`, verified plugin activation and deactivation denial. |
 
 ## Open gates and next task
 
-Proceed to Phase 12: full end-to-end reference journey verification (release review -> durable approval -> artifact publication -> denial -> restart inspection -> offline replay), isolated wheel build and smoke checks, and final release documentation. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Phases 1–12 local implementation is complete. Remaining external/environment gates before production cutover: run the disposable PostgreSQL 17 + Qdrant service lane (`python scripts/test_postgres.py --bin <pg-bin>`) where PostgreSQL binaries are provisioned, execute authorized live provider smoke checks (`AGENTOS_LIVE_SMOKE=enabled`), verify Linux container/bubblewrap sandbox isolation on a Linux host, and validate cross-platform (Linux/macOS) CI lanes. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
