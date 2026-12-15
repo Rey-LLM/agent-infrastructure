@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Phase 9 is complete; proceeding to Phase 10 (local Web Dashboard and visual DAG workflow editor). Main includes Phases 1–8 plus Phase 9 zero-server-dependency Python SDK and expanded CLI. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Phase 10 is complete; proceeding to Phase 11 (hosted identity/RBAC, backup/restore, container deployment, and operations). Main includes Phases 1–9 plus Phase 10 opt-in local Web Dashboard and visual DAG editor (`--enable-ui`). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -22,6 +22,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - [Evaluations, tracing, and analytics](docs/observability.md) provide offline workflow evaluation suites and regression comparison (`/api/v1/evals/*`), automatic sanitized step/tool/eval trace spans with OTLP JSON export (`/api/v1/traces/*`), and live workspace metrics (`/api/v1/metrics`).
 - [Checkpoints, replay, and scheduling](docs/recovery-and-scheduling.md) persist step-level snapshots (`/api/v1/runs/{run_id}/checkpoints`), fork new runs from checkpoints (`/api/v1/checkpoints/{checkpoint_id}/fork`), run zero-side-effect deterministic replay (`/api/v1/runs/{run_id}/replay`), and dispatch recurring interval schedules (`/api/v1/schedules/*`).
 - [Python SDK and expanded CLI](docs/sdk-and-cli.md) provide typed `AgentOSClient` / `AsyncAgentOSClient` and CLI subcommands (`workflows`, `runs`, `tools`, `approvals`, `artifacts`, `memory`, `evals`, `traces`, `metrics`, `schedules`) in `agentos-client` with Pydantic as its sole runtime dependency.
+- [Local Web Dashboard and visual DAG editor](docs/dashboard.md) (`--enable-ui`) serves a zero-CDN control plane at `/ui` under strict CSP (`script-src 'self'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, and same-origin bearer auth.
 
 ## Verification
 
@@ -36,4 +37,4 @@ Commands below ran locally with CPython 3.12.16 and 3.13.18, SQLite 3.55.0 and d
 
 ## Open gates and next task
 
-Proceed to Phase 10: opt-in local Web Dashboard and interactive visual DAG workflow editor (`--enable-ui`) with strict CSP and same-origin authentication. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Proceed to Phase 11: hosted identity/RBAC verification (JWT/OIDC workspace claims), database backup/restore tooling, container deployment (`Dockerfile`, `docker-compose.yml`), and operations guide. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

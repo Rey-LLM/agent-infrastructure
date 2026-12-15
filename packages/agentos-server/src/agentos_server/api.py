@@ -8,6 +8,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
+from importlib.resources import files
 from typing import Annotated, Any
 from uuid import uuid4
 
@@ -197,6 +198,7 @@ def create_app(
     enable_mcp: bool = False,
     enable_mcp_server: bool = False,
     enable_artifacts: bool = False,
+    enable_ui: bool = False,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
@@ -509,6 +511,14 @@ def create_app(
         response.status_code = 202 if created else 200
         response.headers["Location"] = f"/api/v1/runs/{view.id}"
         return view
+
+    @app.get("/api/v1/runs", response_model=list[RunView], responses=run_errors)
+    async def list_runs(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[RunView]:
+        async with engine.connect() as connection:
+            return await RunRepository(connection, scope.workspace_id).list_runs(limit=limit)
 
     @app.get("/api/v1/runs/{run_id}", response_model=RunView, responses=run_errors)
     async def get_run(
@@ -1085,5 +1095,38 @@ def create_app(
                         yield "data: " + failure.model_dump_json(exclude_none=True) + "\n\n"
 
             return StreamingResponse(stream_body(), media_type="text/event-stream")
+
+    if enable_ui:
+        ui_root = files("agentos_server").joinpath("ui")
+        ui_headers = {
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+                "base-uri 'none'; form-action 'self'"
+            ),
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+        }
+        ui_assets = {
+            "index.html": ("text/html; charset=utf-8", ui_root.joinpath("index.html").read_bytes()),
+            "styles.css": ("text/css; charset=utf-8", ui_root.joinpath("styles.css").read_bytes()),
+            "app.js": (
+                "application/javascript; charset=utf-8",
+                ui_root.joinpath("app.js").read_bytes(),
+            ),
+        }
+
+        @app.get("/ui", include_in_schema=False)
+        async def ui_index() -> Response:
+            media, content = ui_assets["index.html"]
+            return Response(content=content, media_type=media, headers=ui_headers)
+
+        @app.get("/ui/{asset}", include_in_schema=False)
+        async def ui_asset(asset: str) -> Response:
+            entry = ui_assets.get(asset)
+            if entry is None:
+                raise Denial(404, "not_found", "Resource not found")
+            media, content = entry
+            return Response(content=content, media_type=media, headers=ui_headers)
 
     return app

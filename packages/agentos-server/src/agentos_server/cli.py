@@ -78,6 +78,11 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
         action="store_true",
         help="Enable approval-gated workspace artifact publication tool",
     )
+    serve.add_argument(
+        "--enable-ui",
+        action="store_true",
+        help="Serve the opt-in local web dashboard and visual DAG editor at /ui",
+    )
     serve.add_argument("--qdrant-port", type=int, help="Use a dedicated loopback Qdrant service")
     serve.add_argument(
         "--enable-gateway",
@@ -162,6 +167,7 @@ def _local_server(
     enable_mcp: bool = False,
     enable_mcp_server: bool = False,
     enable_artifacts: bool = False,
+    enable_ui: bool = False,
 ) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
@@ -176,6 +182,7 @@ def _local_server(
                 enable_mcp,
                 enable_mcp_server,
                 enable_artifacts,
+                enable_ui,
             ),
             host=LOCAL_BIND,
             port=port,
@@ -201,6 +208,7 @@ def _serve(
     enable_mcp: bool,
     enable_mcp_server: bool,
     enable_artifacts: bool,
+    enable_ui: bool,
 ) -> int:
     _require_storage(profile)
     with _bind_loopback(port) as listener:
@@ -216,6 +224,7 @@ def _serve(
             enable_mcp=enable_mcp,
             enable_mcp_server=enable_mcp_server,
             enable_artifacts=enable_artifacts,
+            enable_ui=enable_ui,
         )
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
@@ -280,6 +289,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
                     args.enable_mcp,
                     args.enable_mcp_server,
                     args.enable_artifacts,
+                    args.enable_ui,
                 )
             if args.command == "mcp-serve":
                 return _mcp_serve(profile)

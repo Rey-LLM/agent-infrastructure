@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentOS Local Control Plane</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>AgentOS</strong>
+      <span class="badge">Local Control Plane</span>
+    </div>
+    <div class="auth-bar">
+      <input id="token-input" type="password" placeholder="Paste local.token bearer credential" autocomplete="off">
+      <button id="connect-btn" class="primary">Connect</button>
+      <span id="conn-status" class="status-pill">Disconnected</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="editor">Visual DAG Editor</button>
+    <button class="tab" data-tab="runs">Runs &amp; Replay</button>
+    <button class="tab" data-tab="approvals">Approvals &amp; Artifacts</button>
+    <button class="tab" data-tab="observability">Evals &amp; Traces</button>
+    <button class="tab" data-tab="schedules">Schedules &amp; Memory</button>
+  </nav>
+
+  <main class="content">
+    <section id="tab-overview" class="panel active">
+      <div class="section-head">
+        <h2>Workspace Overview</h2>
+        <button id="refresh-overview">Refresh</button>
+      </div>
+      <div id="metrics-grid" class="grid-4"></div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Tool Catalog</h3>
+          <div id="tools-list" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>Sandbox Policy Status</h3>
+          <pre id="sandbox-box" class="code-box">Connect to inspect sandbox status.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-editor" class="panel">
+      <div class="section-head">
+        <h2>Visual DAG Workflow Editor</h2>
+        <div class="toolbar">
+          <input id="wf-id" type="text" value="release-review" placeholder="workflow_id">
+          <button id="add-agent-btn">+ Agent Node</button>
+          <button id="add-approval-btn">+ Durable Approval</button>
+          <button id="add-join-btn">+ Join Node</button>
+          <button id="validate-wf-btn">Validate</button>
+          <button id="publish-wf-btn" class="primary">Publish &amp; Run</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>DAG Graph Canvas</h3>
+          <svg id="dag-canvas" viewBox="0 0 760 380" class="dag-svg"></svg>
+          <div id="wf-feedback" class="feedback"></div>
+        </div>
+        <div class="card">
+          <h3>Workflow JSON Specification</h3>
+          <textarea id="wf-json" class="editor-area" spellcheck="false"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-runs" class="panel">
+      <div class="section-head">
+        <h2>Runs, Checkpoints &amp; Deterministic Replay</h2>
+        <button id="refresh-runs">Refresh Runs</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Recent Runs</h3>
+          <div id="runs-list" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>Run Details</h3>
+          <div class="toolbar">
+            <button id="replay-run-btn">Offline Replay</button>
+            <button id="cancel-run-btn">Cancel Run</button>
+          </div>
+          <pre id="run-detail" class="code-box">Select a run to inspect steps, checkpoints, and replay results.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-approvals" class="panel">
+      <div class="section-head">
+        <h2>Durable Approvals &amp; Workspace Artifacts</h2>
+        <button id="refresh-approvals">Refresh</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Approval Queue</h3>
+          <div id="approvals-list" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>Published Workspace Artifacts</h3>
+          <div id="artifacts-list" class="list"></div>
+          <pre id="artifact-detail" class="code-box"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-observability" class="panel">
+      <div class="section-head">
+        <h2>Evaluations &amp; Structured Traces</h2>
+        <button id="refresh-obs">Refresh</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Evaluation Runs</h3>
+          <div id="evals-list" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>Trace Spans</h3>
+          <div id="traces-list" class="list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-schedules" class="panel">
+      <div class="section-head">
+        <h2>Schedules &amp; Private Memory</h2>
+        <button id="refresh-schedules">Refresh</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Workflow Schedules</h3>
+          <div id="schedules-list" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>Private Memory Search</h3>
+          <div class="toolbar">
+            <input id="mem-query" type="text" placeholder="Search query...">
+            <button id="mem-search-btn" class="primary">Search</button>
+          </div>
+          <pre id="mem-results" class="code-box"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

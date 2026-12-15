@@ -104,6 +104,15 @@ class RunRepository:
         row = result.mappings().one_or_none()
         return RunView.model_validate(row) if row is not None else None
 
+    async def list_runs(self, limit: int = 50) -> list[RunView]:
+        result = await self._connection.execute(
+            select(runs)
+            .where(runs.c.workspace_id == self._workspace_id)
+            .order_by(runs.c.created_at.desc(), runs.c.id)
+            .limit(max(1, min(limit, 200)))
+        )
+        return [RunView.model_validate(row) for row in result.mappings()]
+
     async def events(self, run_id: str) -> list[RunEvent]:
         result = await self._connection.execute(
             select(run_events)

@@ -238,6 +238,12 @@ class AgentOSClient:
         )
         return RunView.model_validate(data)
 
+    def list_runs(self, *, limit: int = 50) -> list[RunView]:
+        return [
+            RunView.model_validate(item)
+            for item in self._request("GET", "/api/v1/runs", query={"limit": str(limit)})
+        ]
+
     def get_run(self, run_id: str) -> RunView:
         return RunView.model_validate(self._request("GET", f"/api/v1/runs/{run_id}"))
 

@@ -13,7 +13,8 @@
 | Implemented | Phase 7 offline evaluation harness with regression comparison, OpenTelemetry-compatible structured trace spans (`/api/v1/traces`, OTLP export), and live workspace analytics (`/api/v1/metrics`). |
 | Implemented | Phase 8 durable step checkpoints with fork/resume, deterministic offline run replay with side-effect suppression, and recurring workflow schedules. |
 | Implemented | Phase 9 zero-server-dependency Python SDK (`AgentOSClient`, `AsyncAgentOSClient`) and expanded remote CLI subcommands in `agentos-client`. |
-| Next | Phase 10 opt-in local Web Dashboard and interactive visual DAG workflow editor. |
+| Implemented | Phase 10 opt-in local Web Dashboard and interactive SVG visual DAG workflow editor (`--enable-ui`) with strict CSP and zero external CDN assets. |
+| Next | Phase 11 hosted identity/RBAC verification, backup/restore CLI, container deployment, and operational runbooks. |
 | Gated | Hosted HTTP needs verified identity and workspace authorization. Live provider checks, remote MCP, untrusted plugins, approval-gated tool effects, sandbox execution, and semantic memory need separate policy and operating checks. |
 | Planned | Evaluations, observability, scheduling, checkpoint and replay, SDK expansion, dashboard and visual editing, deployment and release readiness. |
 | Deferred beyond initial release | Managed SaaS, distributed consensus, a public plugin marketplace, cross-region active-active operation, arbitrary shell tools, and live migration of runs between storage profiles. |

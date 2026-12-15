@@ -53,3 +53,7 @@ Durable `Approval` nodes (`mode: "durable"`) pause execution in SQL (`waiting_ap
 Side-effecting tools with effect class `workspace_artifact` (such as `publish_report`) require a durable approval ancestor in the workflow DAG and a verified `approved` record in SQL at both dispatch and receipt commit. Artifacts are scoped to the workspace, content-hashed (SHA-256), and deduplicated by logical `operation_id` across retries.
 
 Untrusted code execution uses a fail-closed sandbox policy interface (`SandboxPolicy`, `LocalSandboxExecutor`). Execution requires an explicitly provisioned Linux isolation backend with bounded CPU, memory, timeout, and disabled network egress. On unsupported or unprovisioned hosts (including Windows), sandbox execution always denies with `sandbox_unavailable` without spawning host processes.
+
+## Opt-in local web dashboard
+
+The local web dashboard and visual DAG editor require explicit opt-in (`--enable-ui`). Assets are bundled inside `agentos-server` with zero external CDN requests and served under strict `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. The server never embeds credentials in UI responses; operators enter the local bearer token in-memory in the browser and all API calls remain protected by same-origin `Host`/`Origin` checks and bearer authentication.
