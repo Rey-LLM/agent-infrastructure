@@ -1,0 +1,160 @@
+"""Async storage construction, migrations, and workspace-scoped queries."""
+
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
+from pathlib import Path
+from typing import Any, cast
+
+from agentos.contracts import WorkspaceView
+from alembic import command
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Column, MetaData, String, Table, event, select, text
+from sqlalchemy.engine import URL, Connection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+
+from agentos_server.profile import LOCAL_WORKSPACE, LocalProfileError
+
+metadata = MetaData()
+workspaces = Table(
+    "workspaces",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("name", String(128), nullable=False),
+)
+
+SQLITE_TIMEOUT_SECONDS = 3
+
+
+def verify_sqlite_version(version: tuple[int, ...] = sqlite3.sqlite_version_info) -> None:
+    backport = (3, 44, 6) <= version < (3, 45, 0) or (3, 50, 7) <= version < (3, 51, 0)
+    if version < (3, 51, 3) and not backport:
+        raise LocalProfileError(
+            "SQLite needs the WAL reset fix. Use SQLite 3.51.3 or later, "
+            "or install this project's uv-managed Python."
+        )
+
+
+def enable_sqlite_wal(path: Path) -> None:
+    verify_sqlite_version()
+    with closing(sqlite3.connect(path, timeout=SQLITE_TIMEOUT_SECONDS)) as connection:
+        mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+    if mode.lower() != "wal":
+        raise LocalProfileError("SQLite could not enable WAL on the selected filesystem.")
+
+
+def sqlite_engine(path: Path) -> AsyncEngine:
+    verify_sqlite_version()
+    engine = create_async_engine(
+        URL.create("sqlite+aiosqlite", database=str(path)),
+        connect_args={"timeout": SQLITE_TIMEOUT_SECONDS},
+        hide_parameters=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=SQLITE_TIMEOUT_SECONDS,
+    )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def configure(dbapi_connection: Any, _: object) -> None:
+        dbapi_connection.isolation_level = None
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    @event.listens_for(engine.sync_engine, "begin")
+    def begin(connection: Connection) -> None:
+        connection.exec_driver_sql("BEGIN")
+
+    return engine
+
+
+def postgres_engine(url: str | URL) -> AsyncEngine:
+    return create_async_engine(
+        url,
+        hide_parameters=True,
+        pool_pre_ping=True,
+        connect_args={"timeout": 5, "command_timeout": 10},
+    )
+
+
+def _migration_config(connection: Connection | None = None) -> Config:
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).parent / "migrations").replace("%", "%%")
+    )
+    if connection is not None:
+        config.attributes["connection"] = connection
+    return config
+
+
+def schema_head() -> str:
+    head = ScriptDirectory.from_config(_migration_config()).get_current_head()
+    if head is None:
+        raise RuntimeError("AgentOS migration resources are missing.")
+    return head
+
+
+def _run_upgrade(connection: Connection) -> None:
+    command.upgrade(_migration_config(connection), "head")
+
+
+async def migrate(engine: AsyncEngine, *, create_local_workspace: bool = False) -> None:
+    async with engine.begin() as connection:
+        await connection.run_sync(_run_upgrade)
+        if create_local_workspace:
+            stmt = select(workspaces.c.id).where(workspaces.c.id == LOCAL_WORKSPACE)
+            if (await connection.execute(stmt)).scalar_one_or_none() is None:
+                await connection.execute(
+                    workspaces.insert().values(id=LOCAL_WORKSPACE, name="Local")
+                )
+
+
+def _current_revision(connection: Connection) -> tuple[str, ...]:
+    return MigrationContext.configure(connection).get_current_heads()
+
+
+async def schema_ready(connection: AsyncConnection) -> bool:
+    revisions = await connection.run_sync(_current_revision)
+    if revisions != (schema_head(),):
+        return False
+    if connection.dialect.name == "sqlite":
+        wal = (await connection.execute(text("PRAGMA journal_mode"))).scalar_one()
+        keys = (await connection.execute(text("PRAGMA foreign_keys"))).scalar_one()
+        return bool(wal == "wal" and keys == 1)
+    return True
+
+
+@asynccontextmanager
+async def storage(engine: AsyncEngine) -> AsyncIterator[AsyncEngine]:
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+class WorkspaceRepository:
+    def __init__(self, connection: AsyncConnection, workspace_id: str) -> None:
+        self._connection = connection
+        self._workspace_id = workspace_id
+
+    async def get(self, requested_id: str) -> WorkspaceView | None:
+        result = await self._connection.execute(
+            select(workspaces.c.id, workspaces.c.name).where(
+                workspaces.c.id == self._workspace_id, workspaces.c.id == requested_id
+            )
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return WorkspaceView(id=cast(str, row.id), name=cast(str, row.name))
+
+
+async def local_storage_ready(connection: AsyncConnection) -> bool:
+    if not await schema_ready(connection):
+        return False
+    repository = WorkspaceRepository(connection, LOCAL_WORKSPACE)
+    return await repository.get(LOCAL_WORKSPACE) is not None

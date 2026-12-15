@@ -1,0 +1,31 @@
+name: Local foundation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  foundation:
+    runs-on: [self-hosted, windows, x64, agentos-foundation]
+    timeout-minutes: 12
+    strategy:
+      matrix:
+        python: ["3.12.16", "3.13.18"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - run: uv python install $env:UV_PYTHON
+      - run: uv sync --locked --all-packages --group dev
+      - run: uv run --locked --all-packages ruff check .
+      - run: uv run --locked --all-packages ruff format --check .
+      - run: uv run --locked --all-packages mypy packages
+      - run: uv run --locked --all-packages pytest -m "foundation and not requires_services"
+      - run: uv run --locked --all-packages python scripts/test_postgres.py

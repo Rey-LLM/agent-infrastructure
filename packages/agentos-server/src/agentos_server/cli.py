@@ -1,0 +1,163 @@
+"""Local bootstrap, schema migration and loopback server launcher."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import socket
+import sqlite3
+import sys
+from collections.abc import Sequence
+from importlib.metadata import version
+from pathlib import Path
+
+import uvicorn
+from alembic.util.exc import CommandError
+from sqlalchemy.exc import SQLAlchemyError
+
+from agentos_server.api import create_app
+from agentos_server.database import (
+    enable_sqlite_wal,
+    local_storage_ready,
+    migrate,
+    schema_head,
+    sqlite_engine,
+    storage,
+    verify_sqlite_version,
+)
+from agentos_server.diagnostics import emit
+from agentos_server.profile import LOCAL_BIND, LocalProfile, LocalProfileError
+
+FAILURE = 5
+
+
+def _profile_options(parser: argparse.ArgumentParser, *, output: bool = True) -> None:
+    parser.add_argument("--profile", choices=("local", "hosted"), default="local")
+    parser.add_argument("--data-dir", type=Path, help="Profile directory (default ~/.agentos)")
+    if output:
+        parser.add_argument("--json", action="store_true", help="Write a JSON result to stdout")
+
+
+def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=prog, description="AgentOS runtime")
+    parser.add_argument("--version", action="version", version=version("agentos-server"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    _profile_options(commands.add_parser("init", help="Initialize and migrate a local profile"))
+    _profile_options(commands.add_parser("doctor", help="Check local credentials and storage"))
+    db = commands.add_parser("db", help="Manage the local database")
+    db_commands = db.add_subparsers(dest="db_command", required=True)
+    _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
+    serve = commands.add_parser("serve", help="Start the local API on loopback")
+    _profile_options(serve, output=False)
+    serve.add_argument("--host", default=LOCAL_BIND, help="Local bind must be 127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765, help="Local API port (0 chooses a port)")
+    args = parser.parse_args(argv)
+    if args.profile == "hosted":
+        parser.error("Hosted profile requires hosted identity and deployment verification.")
+    if args.command == "serve" and (args.host != LOCAL_BIND or not (0 <= args.port <= 65535)):
+        parser.error("Use --host 127.0.0.1 and a --port from 0 to 65535 for the local profile.")
+    return args
+
+
+def _show(status: str, json_output: bool) -> None:
+    if json_output:
+        print(json.dumps({"profile": "local", "status": status, "sqlite": sqlite3.sqlite_version}))
+    else:
+        print(f"Local profile {status.replace('_', ' ')} (SQLite {sqlite3.sqlite_version}).")
+
+
+async def _upgrade(profile: LocalProfile) -> None:
+    async with storage(sqlite_engine(profile.database)) as engine:
+        await migrate(engine, create_local_workspace=True)
+
+
+async def _check_storage(profile: LocalProfile) -> bool:
+    async with storage(sqlite_engine(profile.database)) as engine, engine.connect() as connection:
+        return await local_storage_ready(connection)
+
+
+def _require_storage(profile: LocalProfile) -> None:
+    profile.check_database_files()
+    if not asyncio.run(_check_storage(profile)):
+        raise LocalProfileError("Schema or workspace is unready. Run agentos db migrate.")
+
+
+def _doctor(profile: LocalProfile, json_output: bool) -> int:
+    if not profile.directory.exists():
+        _show("init_required", json_output)
+        return 0
+    profile.ensure_directory()
+    profile.read_token()
+    _require_storage(profile)
+    _show("ready", json_output)
+    return 0
+
+
+def _serve(profile: LocalProfile, port: int) -> int:
+    _require_storage(profile)
+    digest = hashlib.sha256(profile.read_token()).digest()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if sys.platform == "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind((LOCAL_BIND, port))
+        except OSError:
+            raise LocalProfileError("Could not bind to the requested loopback port.") from None
+        actual_port = listener.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(profile, actual_port, digest),
+                host=LOCAL_BIND,
+                port=actual_port,
+                proxy_headers=False,
+                access_log=False,
+                log_config=None,
+                log_level="critical",
+                timeout_graceful_shutdown=5,
+                limit_concurrency=64,
+                timeout_keep_alive=5,
+                ws="none",
+            )
+        )
+        emit("server_starting", port=actual_port)
+        server.run(sockets=[listener])
+    if not server.started:
+        raise LocalProfileError("The local API failed to start.")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> int:
+    args = _parse(argv, prog)
+    try:
+        verify_sqlite_version()
+        profile = LocalProfile.resolve(args.data_dir)
+        if args.command == "doctor":
+            return _doctor(profile, args.json)
+        profile.ensure_directory(create=args.command in {"init", "db"})
+        with profile.exclusive():
+            if args.command == "serve":
+                return _serve(profile, args.port)
+            profile.provision_token()
+            profile.create_database_file()
+            enable_sqlite_wal(profile.database)
+            asyncio.run(_upgrade(profile))
+            if args.json:
+                print(json.dumps({"profile": "local", "status": "ready", "schema": schema_head()}))
+            else:
+                print(f"Local profile ready at schema {schema_head()}.")
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except LocalProfileError as error:
+        print(str(error), file=sys.stderr)
+    except FileNotFoundError:
+        print("Profile files are missing. Run agentos init with the same options.", file=sys.stderr)
+    except (OSError, SQLAlchemyError, CommandError, sqlite3.Error):
+        print(
+            "Local storage operation failed. Check profile permissions, free space, "
+            "and schema compatibility.",
+            file=sys.stderr,
+        )
+    return FAILURE

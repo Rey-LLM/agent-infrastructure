@@ -1,0 +1,47 @@
+[tool.uv.workspace]
+members = ["packages/agentos-client", "packages/agentos-server"]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18,<3",
+    "pytest>=8.4,<10",
+    "pytest-asyncio>=1.2,<2",
+    "ruff>=0.14,<1",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["ntsecuritycon", "pywintypes", "win32api", "win32con", "win32file", "win32security"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "foundation: configuration, persistence, HTTP, and launcher",
+    "orchestration: agent runtime and workflow execution",
+    "providers: model gateway and adapters",
+    "memory_state: persistent memory and state",
+    "mcp_tools: MCP and tool integration",
+    "security_approval: permissions, approvals, and isolation",
+    "evaluation_observability: evaluations, tracing, and analytics",
+    "recovery_replay: checkpoints, recovery, and replay",
+    "sdk_cli: SDK and CLI behavior",
+    "release: packaging and release checks",
+    "requires_services: disposable dependency services",
+    "requires_live_provider: live model provider credentials",
+    "requires_sandbox: provisioned isolation backend",
+    "benchmark: performance measurements",
+]

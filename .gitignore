@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# AgentOS local profiles and databases
+.agentos/
+local.token
+agentos.sqlite3*
+profile.lock
