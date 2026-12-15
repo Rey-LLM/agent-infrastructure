@@ -95,7 +95,7 @@ def test_local_lifecycle_and_http_boundary(tmp_path: Path) -> None:
     assert json.loads(init.stdout) == {
         "profile": "local",
         "status": "ready",
-        "schema": "0009_evals_traces",
+        "schema": "0010_checkpoints_schedules",
     }
     ready = cli("doctor", *options)
     assert ready.returncode == 0, ready.stderr

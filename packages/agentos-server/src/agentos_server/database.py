@@ -302,6 +302,42 @@ trace_spans = Table(
     Index("ix_trace_spans_run", "workspace_id", "run_id", "started_at"),
 )
 
+run_checkpoints = Table(
+    "run_checkpoints",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("run_id", String(32), nullable=False),
+    Column("node_id", String(64), nullable=False),
+    Column("fence", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("step_states", JSON, nullable=False),
+    Column("step_outputs", JSON, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    ForeignKeyConstraint(["workspace_id", "run_id"], ["runs.workspace_id", "runs.id"]),
+    Index("ix_checkpoints_run", "workspace_id", "run_id", "created_at"),
+)
+
+workflow_schedules = Table(
+    "workflow_schedules",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("name", String(64), nullable=False),
+    Column("workflow_id", String(64), nullable=False),
+    Column("revision", String(64), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("interval_seconds", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("run_count", Integer, nullable=False),
+    Column("max_runs", Integer),
+    Column("next_run_at", BigInteger, nullable=False),
+    Column("last_run_id", String(32)),
+    Column("created_at", BigInteger, nullable=False),
+    UniqueConstraint("workspace_id", "name", name="uq_schedule_name"),
+    Index("ix_schedules_due", "status", "next_run_at"),
+)
+
 SQLITE_TIMEOUT_SECONDS = 3
 
 

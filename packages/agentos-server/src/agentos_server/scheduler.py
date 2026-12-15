@@ -533,6 +533,9 @@ async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | Ste
         await key.event(db, "step.retry", name, lease.fence)
         return True
     await key.event(db, "step.failed" if error else "step.succeeded", name, lease.fence)
+    from agentos_server.recovery import capture_checkpoint
+
+    await capture_checkpoint(db, key, name, lease.fence, state, now)
     children = [n for n in lease.spec.nodes if name in n.depends_on]
     if error and (
         not children or any(not isinstance(n, Join) or n.policy != "collect" for n in children)

@@ -11,7 +11,8 @@
 | Implemented | Phase 5 scoped MCP client and server transports (stdio and authenticated loopback Streamable HTTP) using the official MCP SDK with negotiated lifecycle, pinned schema validation, drift denial, revocation and disconnect recovery tests. |
 | Implemented | Phase 6 durable workflow approvals, effect-class policy engine, approval-gated workspace artifact store (`publish_report`), and fail-closed sandbox execution boundary. |
 | Implemented | Phase 7 offline evaluation harness with regression comparison, OpenTelemetry-compatible structured trace spans (`/api/v1/traces`, OTLP export), and live workspace analytics (`/api/v1/metrics`). |
-| Next | Phase 8 durable checkpoints, deterministic offline run replay, and recurring workflow schedules. |
+| Implemented | Phase 8 durable step checkpoints with fork/resume, deterministic offline run replay with side-effect suppression, and recurring workflow schedules. |
+| Next | Phase 9 typed Python SDK and expanded CLI commands in `agentos-client`. |
 | Gated | Hosted HTTP needs verified identity and workspace authorization. Live provider checks, remote MCP, untrusted plugins, approval-gated tool effects, sandbox execution, and semantic memory need separate policy and operating checks. |
 | Planned | Evaluations, observability, scheduling, checkpoint and replay, SDK expansion, dashboard and visual editing, deployment and release readiness. |
 | Deferred beyond initial release | Managed SaaS, distributed consensus, a public plugin marketplace, cross-region active-active operation, arbitrary shell tools, and live migration of runs between storage profiles. |

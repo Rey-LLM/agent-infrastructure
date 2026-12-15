@@ -36,6 +36,7 @@ from agentos.observability import (
     SpanView,
     WorkspaceMetrics,
 )
+from agentos.recovery import CheckpointView, ReplayResult, ScheduleCreate, ScheduleView
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.security import (
     ApprovalDecision,
@@ -78,6 +79,13 @@ from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.providers.config import GatewayConfig, ProviderError
 from agentos_server.providers.gateway import ModelGateway
 from agentos_server.providers.ledger import budget_snapshot, inspect_usage
+from agentos_server.recovery import (
+    CheckpointRepository,
+    RecoveryError,
+    ScheduleRepository,
+    replay_run,
+    schedule_loop,
+)
 from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.sandbox import PolicyEnforcedSandbox
 from agentos_server.scheduler import RunKey
@@ -218,6 +226,7 @@ def create_app(
             tasks = await stack.enter_async_context(asyncio.TaskGroup())
             tasks.create_task(work_fixtures(engine, stop, registry))
             tasks.create_task(project_loop(engine, index, stop))
+            tasks.create_task(schedule_loop(engine, stop))
             try:
                 yield
             finally:
@@ -750,6 +759,112 @@ def create_app(
     ) -> WorkspaceMetrics:
         async with engine.connect() as db:
             return await collect_metrics(db, scope.workspace_id)
+
+    @app.exception_handler(RecoveryError)
+    async def recovery_error(request: Request, exc: RecoveryError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.get("/api/v1/runs/{run_id}/checkpoints", response_model=list[CheckpointView])
+    async def list_checkpoints(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[CheckpointView]:
+        async with engine.connect() as db:
+            if await RunRepository(db, scope.workspace_id).get(run_id) is None:
+                raise Denial(404, "not_found", "Run not found")
+            return await CheckpointRepository(db, scope.workspace_id).list_for_run(run_id)
+
+    @app.post("/api/v1/runs/{run_id}/replay", response_model=ReplayResult)
+    async def replay_persisted_run(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ReplayResult:
+        async with engine.connect() as db:
+            return await replay_run(db, scope.workspace_id, run_id)
+
+    @app.post("/api/v1/checkpoints/{checkpoint_id}/fork", status_code=202, response_model=RunView)
+    async def fork_checkpoint(
+        checkpoint_id: RunId,
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> RunView:
+        keys = request.headers.getlist("idempotency-key")
+        if len(keys) != 1 or IDEMPOTENCY_KEY.fullmatch(keys[0]) is None:
+            raise Denial(422, "invalid_idempotency_key", "Supply one valid Idempotency-Key header")
+        async with engine.begin() as db:
+            view = await CheckpointRepository(db, scope.workspace_id).fork(
+                checkpoint_id, scope.actor_id, keys[0]
+            )
+        response.headers["Location"] = f"/api/v1/runs/{view.id}"
+        return view
+
+    @app.post(
+        "/api/v1/schedules",
+        status_code=201,
+        response_model=ScheduleView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": ScheduleCreate.model_json_schema()}},
+            }
+        },
+    )
+    async def create_schedule(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ScheduleView:
+        body = await read_json(request, ScheduleCreate)
+        async with engine.begin() as db:
+            return await ScheduleRepository(db, scope.workspace_id).create(body, scope.actor_id)
+
+    @app.get("/api/v1/schedules", response_model=list[ScheduleView])
+    async def list_schedules(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[ScheduleView]:
+        async with engine.connect() as db:
+            return await ScheduleRepository(db, scope.workspace_id).list()
+
+    @app.get("/api/v1/schedules/{schedule_id}", response_model=ScheduleView)
+    async def get_schedule(
+        schedule_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ScheduleView:
+        async with engine.connect() as db:
+            item = await ScheduleRepository(db, scope.workspace_id).get(schedule_id)
+        if item is None:
+            raise Denial(404, "not_found", "Schedule not found")
+        return item
+
+    @app.post("/api/v1/schedules/{schedule_id}/pause", response_model=ScheduleView)
+    async def pause_schedule(
+        schedule_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ScheduleView:
+        async with engine.begin() as db:
+            return await ScheduleRepository(db, scope.workspace_id).set_status(
+                schedule_id, "paused"
+            )
+
+    @app.post("/api/v1/schedules/{schedule_id}/resume", response_model=ScheduleView)
+    async def resume_schedule(
+        schedule_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ScheduleView:
+        async with engine.begin() as db:
+            return await ScheduleRepository(db, scope.workspace_id).set_status(
+                schedule_id, "active"
+            )
+
+    @app.post("/api/v1/schedules/{schedule_id}/cancel", response_model=ScheduleView)
+    async def cancel_schedule(
+        schedule_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ScheduleView:
+        async with engine.begin() as db:
+            return await ScheduleRepository(db, scope.workspace_id).set_status(
+                schedule_id, "cancelled"
+            )
 
     def expected_revision(request: Request) -> int:
         values = request.headers.getlist("if-match")

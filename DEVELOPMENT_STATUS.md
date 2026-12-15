@@ -2,11 +2,11 @@
 
 ## Current phase and Git
 
-Phase 7 is complete; proceeding to Phase 8 (checkpoints, deterministic offline replay, and workflow scheduling). Main includes Phases 1–6 plus Phase 7 offline evaluations, OTLP-compatible tracing, and workspace analytics. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Phase 8 is complete; proceeding to Phase 9 (typed Python SDK and CLI expansion). Main includes Phases 1–7 plus Phase 8 durable checkpoints, fork/resume, deterministic offline replay, and recurring workflow schedules. Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
-Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate`. The packaged Alembic head is `0009_evals_traces`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
+Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate`. The packaged Alembic head is `0010_checkpoints_schedules`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
 
 ## Verified entry points
 
@@ -20,6 +20,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - Scoped [MCP client and server transports](docs/tool-broker.md) use the official MCP SDK (`mcp`) over stdio and authenticated loopback Streamable HTTP (`/mcp`). Clients require `--enable-mcp` and owner-only `mcp.json` with pinned tool schema digests, re-verifying schemas before every dispatch and denying drift or revocation. Servers require `--enable-mcp-server` or `agentos mcp-serve`.
 - Durable approvals (`mode: "durable"`), effect-class policy checks, approval-gated workspace artifact publication (`publish_report` with `--enable-artifacts`), and a fail-closed sandbox boundary (`/api/v1/approvals`, `/api/v1/artifacts`, `/api/v1/sandbox/status`) persist across restarts and record audit trails.
 - [Evaluations, tracing, and analytics](docs/observability.md) provide offline workflow evaluation suites and regression comparison (`/api/v1/evals/*`), automatic sanitized step/tool/eval trace spans with OTLP JSON export (`/api/v1/traces/*`), and live workspace metrics (`/api/v1/metrics`).
+- [Checkpoints, replay, and scheduling](docs/recovery-and-scheduling.md) persist step-level snapshots (`/api/v1/runs/{run_id}/checkpoints`), fork new runs from checkpoints (`/api/v1/checkpoints/{checkpoint_id}/fork`), run zero-side-effect deterministic replay (`/api/v1/runs/{run_id}/replay`), and dispatch recurring interval schedules (`/api/v1/schedules/*`).
 
 ## Verification
 
@@ -29,9 +30,9 @@ Commands below ran locally with CPython 3.12.16 and 3.13.18, SQLite 3.55.0 and d
 | --- | --- |
 | `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 116 passed on CPython 3.12.16, including 56 gateway, 9 native broker, 8 plugin, 8 MCP, 5 security/approval, and 2 Phase 7 evaluation/tracing/metrics checks. |
 | `python scripts/test_postgres.py --bin <local-bin>` | Exit 0, 30 passed on 3.12.16 with `AGENTOS_TEST_QDRANT_BIN` set to Qdrant 1.20.3 (prior lane baseline; MCP, approval, and observability tests parameterized for PostgreSQL). |
-| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 51 source files. |
+| `ruff check .`, `ruff format --check .`, `mypy packages`, `git diff --check` | Exit 0. Strict type checking covered 54 source files. |
 | Build and install client, server and sample wheels using the [isolated smoke procedure](examples/plugin/README.md) | Exit 0. Imported gateway and memory modules, checked package data, ran init, demo and doctor away from the checkout. Two model calls, eight ordered events, no provider. Installed plugin succeeded, restart without activation rejected the pinned revision. |
 
 ## Open gates and next task
 
-Proceed to Phase 8: durable step checkpoints, deterministic offline run replay, and recurring workflow schedules. Remote unauthenticated MCP, live provider billing evidence, provisioned Linux sandbox host verification, and non-Windows compatibility remain gated. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Proceed to Phase 9: zero-server-dependency Python SDK (`AgentOSClient`) and expanded CLI subcommands in `agentos-client`. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
