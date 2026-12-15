@@ -54,3 +54,19 @@ class SandboxStatus(StrictInput):
     backend: str
     available: bool
     reason: str
+
+
+class SandboxPolicyView(StrictInput):
+    max_cpu_seconds: int
+    max_memory_mb: int
+    timeout_seconds: int
+    allow_network: bool
+    read_only_rootfs: bool
+    allowed_commands: tuple[str, ...]
+
+
+class SandboxCheckRequest(StrictInput):
+    command: Annotated[str, Field(min_length=1, max_length=256)]
+    args: Annotated[tuple[str, ...], Field(max_length=16)] = ()
+    timeout_seconds: Annotated[int, Field(ge=1, le=30)] = 5
+    network: bool = False

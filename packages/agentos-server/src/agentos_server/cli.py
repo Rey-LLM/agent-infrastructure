@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import socket
 import sqlite3
 import sys
@@ -17,13 +18,16 @@ from alembic.util.exc import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentos_server.api import create_app
+from agentos_server.auth import HostedIdentityConfig
 from agentos_server.backup import backup_profile_database, restore_profile_database
 from agentos_server.broker import ToolRegistry
 from agentos_server.database import (
     enable_sqlite_wal,
     local_storage_ready,
     migrate,
+    postgres_engine,
     schema_head,
+    schema_ready,
     sqlite_engine,
     storage,
     verify_sqlite_version,
@@ -91,6 +95,11 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
         action="store_true",
         help="Serve the opt-in local web dashboard and visual DAG editor at /ui",
     )
+    serve.add_argument(
+        "--hosted-config",
+        type=Path,
+        help="Hosted JWT identity JSON file (required when --profile hosted)",
+    )
     serve.add_argument("--qdrant-port", type=int, help="Use a dedicated loopback Qdrant service")
     serve.add_argument(
         "--enable-gateway",
@@ -102,10 +111,16 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     mcp_serve = commands.add_parser("mcp-serve", help="Run a local stdio MCP server")
     _profile_options(mcp_serve, output=False)
     args = parser.parse_args(argv)
-    if args.profile == "hosted":
+    if args.profile == "hosted" and (args.command != "serve" or args.hosted_config is None):
         parser.error("Hosted profile requires hosted identity and deployment verification.")
-    if args.command == "serve" and (args.host != LOCAL_BIND or not (0 <= args.port <= 65535)):
+    if (
+        args.command == "serve"
+        and args.profile == "local"
+        and (args.host != LOCAL_BIND or not (0 <= args.port <= 65535))
+    ):
         parser.error("Use --host 127.0.0.1 and a --port from 0 to 65535 for the local profile.")
+    if args.command == "serve" and not (0 <= args.port <= 65535):
+        parser.error("Use a --port from 0 to 65535.")
     if (
         args.command == "serve"
         and args.qdrant_port is not None
@@ -277,9 +292,57 @@ def _demo(profile: LocalProfile, json_output: bool) -> int:
     return 0
 
 
+def _serve_hosted(args: argparse.Namespace) -> int:
+    dsn = os.environ.get("AGENTOS_DATABASE_URL", "")
+    if not dsn.startswith("postgresql+asyncpg://"):
+        raise LocalProfileError(
+            "Hosted mode requires AGENTOS_DATABASE_URL set to a postgresql+asyncpg:// DSN."
+        )
+    hosted_cfg = HostedIdentityConfig.model_validate_json(Path(args.hosted_config).read_bytes())
+
+    async def verify_pg() -> bool:
+        async with storage(postgres_engine(dsn)) as eng, eng.connect() as conn:
+            return await schema_ready(conn)
+
+    if not asyncio.run(verify_pg()):
+        raise LocalProfileError("Hosted PostgreSQL schema is not at packaged head.")
+    pg_eng = postgres_engine(dsn)
+    app = create_app(
+        None,
+        args.port,
+        hashlib.sha256(b"hosted-jwt-only").digest(),
+        qdrant_port=args.qdrant_port,
+        disable_fixture_tools=args.disable_fixture_tools,
+        enable_artifacts=args.enable_artifacts,
+        enable_ui=args.enable_ui,
+        hosted_auth=hosted_cfg,
+        engine_override=pg_eng,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=args.host,
+            port=args.port,
+            proxy_headers=False,
+            access_log=False,
+            log_config=None,
+            log_level="critical",
+            timeout_graceful_shutdown=5,
+            limit_concurrency=128,
+            timeout_keep_alive=5,
+            ws="none",
+        )
+    )
+    emit("server_starting", port=args.port)
+    server.run()
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> int:
     args = _parse(argv, prog)
     try:
+        if args.profile == "hosted" and args.command == "serve":
+            return _serve_hosted(args)
         verify_sqlite_version()
         profile = LocalProfile.resolve(args.data_dir)
         if args.command == "doctor":

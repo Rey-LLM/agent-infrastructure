@@ -44,6 +44,9 @@ from agentos.security import (
     ApprovalRequestView,
     ApprovalStatus,
     ArtifactView,
+    PolicyDecision,
+    SandboxCheckRequest,
+    SandboxPolicyView,
     SandboxStatus,
 )
 from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
@@ -63,6 +66,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import Route
@@ -73,6 +77,7 @@ from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
+from agentos_server.guards import detect_secrets, frame_untrusted_memory
 from agentos_server.mcp_client import activate_mcp, load_mcp_config
 from agentos_server.mcp_server import create_streamable_http_manager
 from agentos_server.memory import Conflict, MemoryStore, Missing
@@ -95,8 +100,8 @@ from agentos_server.recovery import (
     schedule_loop,
 )
 from agentos_server.run_repository import RunRejected, RunRepository
-from agentos_server.sandbox import PolicyEnforcedSandbox
-from agentos_server.scheduler import RunKey
+from agentos_server.sandbox import PolicyEnforcedSandbox, SandboxRequest
+from agentos_server.scheduler import RunKey, now_ms
 from agentos_server.security import ApprovalError, ApprovalRepository, ArtifactRepository
 from agentos_server.vector import Qdrant, project_loop, retrieve
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
@@ -196,7 +201,7 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
 
 
 def create_app(
-    profile: LocalProfile,
+    profile: LocalProfile | None,
     port: int,
     token_digest: bytes,
     config: GatewayConfig | None = None,
@@ -208,6 +213,7 @@ def create_app(
     enable_artifacts: bool = False,
     enable_ui: bool = False,
     hosted_auth: HostedIdentityConfig | None = None,
+    engine_override: AsyncEngine | None = None,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
@@ -217,12 +223,21 @@ def create_app(
         else ({host, LOCAL_BIND} if port == 80 else {host})
     )
     jwt_auth = JwtAuthenticator(hosted_auth) if hosted_auth is not None else None
-    engine = sqlite_engine(profile.database)
+    if engine_override is not None:
+        engine = engine_override
+    elif profile is not None:
+        engine = sqlite_engine(profile.database)
+    else:
+        raise ValueError("Provide either a LocalProfile or an explicit AsyncEngine")
     registry = ToolRegistry(enabled=not disable_fixture_tools, enable_artifacts=enable_artifacts)
     sandbox = PolicyEnforcedSandbox()
-    if enable_plugins and registry.enabled:
+    if enable_plugins and registry.enabled and profile is not None:
         activate(profile, registry)
-    mcp_config = load_mcp_config(profile) if (enable_mcp and registry.enabled) else None
+    mcp_config = (
+        load_mcp_config(profile)
+        if (enable_mcp and registry.enabled and profile is not None)
+        else None
+    )
     mcp_manager = (
         create_streamable_http_manager(engine, registry, LOCAL_WORKSPACE, "local-owner")
         if enable_mcp_server
@@ -353,9 +368,13 @@ def create_app(
         if jwt_auth is not None:
             principal = jwt_auth.verify(authorization.credentials)
             if request.method not in {"GET", "HEAD", "OPTIONS"}:
-                action: Literal["approve", "write"] = (
-                    "approve" if "/approvals/" in request.url.path else "write"
-                )
+                action: Literal["admin", "approve", "write"]
+                if request.url.path == "/api/v1/memory/rebuild":
+                    action = "admin"
+                elif "/approvals/" in request.url.path:
+                    action = "approve"
+                else:
+                    action = "write"
                 require_role(principal, action)
             return LocalPrincipal(
                 workspace_id=principal.workspace_id,
@@ -738,6 +757,38 @@ def create_app(
     ) -> SandboxStatus:
         return sandbox.status()
 
+    @app.get("/api/v1/sandbox/policy", response_model=SandboxPolicyView)
+    async def sandbox_policy(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> SandboxPolicyView:
+        return sandbox.policy.to_view()
+
+    @app.post(
+        "/api/v1/sandbox/check",
+        response_model=PolicyDecision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": SandboxCheckRequest.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def sandbox_check(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PolicyDecision:
+        body = await read_json(request, SandboxCheckRequest)
+        return sandbox.check(
+            SandboxRequest(
+                command=body.command,
+                args=body.args,
+                timeout_seconds=body.timeout_seconds,
+                network=body.network,
+            )
+        )
+
     @app.exception_handler(ObservabilityError)
     async def observability_error(request: Request, exc: ObservabilityError) -> JSONResponse:
         return problem(request, exc.status, exc.code, exc.title)
@@ -962,6 +1013,10 @@ def create_app(
         scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> MemoryItem:
         data = await read_json(request, MemoryWrite)
+        if detect_secrets(data.content):
+            raise Denial(
+                422, "secret_detected", "Do not store credentials or private keys in memory"
+            )
         async with engine.begin() as db:
             item = await MemoryStore(db, scope.workspace_id, scope.actor_id).create(data)
         response.headers["ETag"] = f'"{item.revision}"'
@@ -1017,6 +1072,10 @@ def create_app(
     ) -> MemoryItem:
         expected = expected_revision(request)
         data = await read_json(request, MemoryWrite)
+        if detect_secrets(data.content):
+            raise Denial(
+                422, "secret_detected", "Do not store credentials or private keys in memory"
+            )
         async with engine.begin() as db:
             item = await MemoryStore(db, scope.workspace_id, scope.actor_id).change(
                 item_id, expected, data
@@ -1078,9 +1137,20 @@ def create_app(
             query = MemoryQuery(query=data.memory_query, mode=data.memory_mode, limit=3)
             context = await retrieve(engine, scope.workspace_id, scope.actor_id, query, index)
             selected = [{"source": item.source, "content": item.content} for item in context.items]
-            prompt = json.dumps(
-                {"request": data.prompt, "untrusted_memory": selected}, ensure_ascii=False
-            )
+            envelope, signals = frame_untrusted_memory(data.prompt, selected)
+            if signals:
+                async with engine.begin() as db:
+                    ts = await now_ms(db)
+                    await TraceRepository(db, scope.workspace_id).record_span(
+                        trace_id=request.state.request_id,
+                        name="guard:prompt_injection_detected",
+                        kind="model",
+                        status="error",
+                        started_at=ts,
+                        ended_at=ts,
+                        attributes={"signals": ",".join(signals), "count": len(signals)},
+                    )
+            prompt = json.dumps(envelope, ensure_ascii=False)
             if len(prompt) > 16384:
                 raise ProviderError("context_limit")
             return data.model_copy(update={"prompt": prompt})

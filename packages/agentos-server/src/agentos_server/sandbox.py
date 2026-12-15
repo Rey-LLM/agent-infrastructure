@@ -1,4 +1,4 @@
-"""Fail-closed sandbox execution boundary and policy enforcement."""
+"""Fail-closed sandbox execution boundary, argument sanitization, and Linux bwrap builder."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 from typing import Annotated, Protocol
 
 from agentos.models import StrictInput
-from agentos.security import SandboxStatus
+from agentos.security import PolicyDecision, SandboxPolicyView, SandboxStatus
 from pydantic import Field
 
 
@@ -29,6 +29,16 @@ class SandboxPolicy(StrictInput):
         "/usr/bin/python3",
     )
 
+    def to_view(self) -> SandboxPolicyView:
+        return SandboxPolicyView(
+            max_cpu_seconds=self.max_cpu_seconds,
+            max_memory_mb=self.max_memory_mb,
+            timeout_seconds=self.timeout_seconds,
+            allow_network=self.allow_network,
+            read_only_rootfs=self.read_only_rootfs,
+            allowed_commands=self.allowed_commands,
+        )
+
 
 class SandboxRequest(StrictInput):
     command: Annotated[str, Field(min_length=1, max_length=256)]
@@ -49,6 +59,54 @@ class SandboxBackend(Protocol):
     def status(self) -> SandboxStatus: ...
 
     async def run(self, request: SandboxRequest, policy: SandboxPolicy) -> SandboxResult: ...
+
+
+def build_linux_bwrap_argv(request: SandboxRequest, policy: SandboxPolicy) -> list[str]:
+    """Build a hardened Linux bubblewrap command line with network/filesystem isolation."""
+    argv = [
+        "/usr/bin/bwrap",
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup",
+    ]
+    if not policy.allow_network:
+        argv.append("--unshare-net")
+    argv.extend(
+        [
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind-try",
+            "/lib",
+            "/lib",
+            "--ro-bind-try",
+            "/lib64",
+            "/lib64",
+            "--tmpfs",
+            "/tmp",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--chdir",
+            "/tmp",
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin",
+            "--setenv",
+            "HOME",
+            "/tmp",
+            "--",
+            request.command,
+            *request.args,
+        ]
+    )
+    return argv
 
 
 class UnprovisionedLinuxSandbox:
@@ -79,7 +137,7 @@ class UnprovisionedLinuxSandbox:
 
 
 class PolicyEnforcedSandbox:
-    """Enforce resource, network, and command allowlist bounds before invoking any backend."""
+    """Enforce resource, network, argument safety, and allowlist bounds before invoking backend."""
 
     def __init__(
         self,
@@ -92,13 +150,34 @@ class PolicyEnforcedSandbox:
     def status(self) -> SandboxStatus:
         return self.backend.status()
 
-    async def execute(self, request: SandboxRequest) -> SandboxResult:
+    def validate(self, request: SandboxRequest) -> None:
+        if "\x00" in request.command or any("\x00" in arg for arg in request.args):
+            raise SandboxPolicyError("Null bytes are forbidden in sandbox commands and arguments")
+        if ".." in request.command.replace("\\", "/").split("/"):
+            raise SandboxPolicyError("Path traversal is forbidden in sandbox commands")
+        if any(".." in arg.replace("\\", "/").split("/") for arg in request.args):
+            raise SandboxPolicyError("Path traversal is forbidden in sandbox arguments")
         if request.network and not self.policy.allow_network:
             raise SandboxPolicyError("Network egress is disabled in sandbox policy")
         if request.timeout_seconds > self.policy.timeout_seconds:
             raise SandboxPolicyError("Requested timeout exceeds sandbox policy limit")
         if request.command not in self.policy.allowed_commands:
             raise SandboxPolicyError("Command is not on the sandbox allowlist")
+
+    def check(self, request: SandboxRequest) -> PolicyDecision:
+        try:
+            self.validate(request)
+        except SandboxPolicyError as exc:
+            return PolicyDecision(allowed=False, effect="sandbox_exec", reason=str(exc))
+        state = self.backend.status()
+        if not state.available:
+            return PolicyDecision(allowed=False, effect="sandbox_exec", reason=state.reason)
+        return PolicyDecision(
+            allowed=True, effect="sandbox_exec", reason="sandbox_policy_and_backend_ready"
+        )
+
+    async def execute(self, request: SandboxRequest) -> SandboxResult:
+        self.validate(request)
         state = self.backend.status()
         if not state.available:
             raise SandboxUnavailableError(state.reason)

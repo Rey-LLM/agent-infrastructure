@@ -19,6 +19,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from agentos_server.database import approvals, audit_records, jobs, runs, workspace_artifacts
+from agentos_server.guards import redact_secrets
 from agentos_server.scheduler import ACTIVE, RunKey, now_ms
 
 
@@ -179,6 +180,7 @@ class ApprovalRepository:
             raise ApprovalError("approval_expired", "Approval request expired", 409)
 
         new_status: ApprovalStatus = "approved" if decision.decision == "approve" else "denied"
+        safe_reason = redact_secrets(decision.reason) if decision.reason is not None else None
         await self._db.execute(
             approvals.update()
             .where(approvals.c.workspace_id == self._workspace, approvals.c.id == approval_id)
@@ -186,7 +188,7 @@ class ApprovalRepository:
                 status=new_status,
                 decided_by=actor_id,
                 decided_at=now,
-                reason=decision.reason,
+                reason=safe_reason,
             )
         )
         await self._db.execute(

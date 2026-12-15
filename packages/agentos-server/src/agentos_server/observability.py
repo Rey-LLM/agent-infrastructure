@@ -31,6 +31,7 @@ from agentos_server.database import (
     workspace_artifacts,
 )
 from agentos_server.fixture import ChecklistModel, StepFailure, evaluate
+from agentos_server.guards import sanitize_attributes
 from agentos_server.scheduler import now_ms
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -70,7 +71,7 @@ class TraceRepository:
     ) -> SpanView:
         span_id = uuid4().hex[:16]
         duration_ms = max(0, ended_at - started_at)
-        clean_attrs = {k: v for k, v in (attributes or {}).items()}
+        clean_attrs = sanitize_attributes(dict(attributes or {}))
         await self._db.execute(
             trace_spans.insert().values(
                 workspace_id=self._workspace,
