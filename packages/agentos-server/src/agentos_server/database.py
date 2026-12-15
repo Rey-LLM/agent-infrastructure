@@ -265,6 +265,43 @@ workspace_artifacts = Table(
     UniqueConstraint("workspace_id", "operation_id", name="uq_artifacts_operation"),
 )
 
+eval_runs = Table(
+    "eval_runs",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("suite_name", String(64), nullable=False),
+    Column("workflow_id", String(64), nullable=False),
+    Column("revision", String(64), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("total_cases", Integer, nullable=False),
+    Column("passed_cases", Integer, nullable=False),
+    Column("score_bps", Integer, nullable=False),
+    Column("results", JSON, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    Index("ix_eval_runs_workspace", "workspace_id", "created_at"),
+)
+
+trace_spans = Table(
+    "trace_spans",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("span_id", String(32), primary_key=True),
+    Column("trace_id", String(32), nullable=False),
+    Column("parent_span_id", String(32)),
+    Column("run_id", String(32)),
+    Column("node_id", String(64)),
+    Column("name", String(128), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("started_at", BigInteger, nullable=False),
+    Column("ended_at", BigInteger, nullable=False),
+    Column("duration_ms", BigInteger, nullable=False),
+    Column("attributes", JSON, nullable=False),
+    Index("ix_trace_spans_trace", "workspace_id", "trace_id", "started_at"),
+    Index("ix_trace_spans_run", "workspace_id", "run_id", "started_at"),
+)
+
 SQLITE_TIMEOUT_SECONDS = 3
 
 

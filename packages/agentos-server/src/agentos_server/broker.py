@@ -289,6 +289,7 @@ class ToolBroker:
             if now is None:
                 raise StepFailure("tool_denied")
             active = and_(current(lease), ops.c.state == "dispatched")
+            dispatched_at = await db.scalar(select(ops.c.dispatched_at).where(active))
             if self.registry.resolve(row.tool, row.manifest_digest) is not handler:
                 failure, result = "tool_denied", None
             if result is None:
@@ -296,6 +297,19 @@ class ToolBroker:
                     ops.update()
                     .where(active)
                     .values(state="failed", finished_at=now, reason=failure)
+                )
+                from agentos_server.observability import TraceRepository
+
+                await TraceRepository(db, lease.key.workspace).record_span(
+                    trace_id=lease.key.run_id,
+                    run_id=lease.key.run_id,
+                    node_id=lease.node.id,
+                    name=f"tool:{row.tool}",
+                    kind="tool",
+                    status="error",
+                    started_at=int(dispatched_at) if dispatched_at is not None else now,
+                    ended_at=now,
+                    attributes={"tool": row.tool, "fence": lease.fence, "reason": failure},
                 )
             else:
                 receipt = await db.scalar(
@@ -310,6 +324,23 @@ class ToolBroker:
                 )
                 if not receipt:
                     raise StepFailure("tool_unavailable")
+                from agentos_server.observability import TraceRepository
+
+                await TraceRepository(db, lease.key.workspace).record_span(
+                    trace_id=lease.key.run_id,
+                    run_id=lease.key.run_id,
+                    node_id=lease.node.id,
+                    name=f"tool:{row.tool}",
+                    kind="tool",
+                    status="ok",
+                    started_at=int(dispatched_at) if dispatched_at is not None else now,
+                    ended_at=now,
+                    attributes={
+                        "tool": row.tool,
+                        "fence": lease.fence,
+                        "effect": self.registry.manifests[row.tool].effect,
+                    },
+                )
                 if self.registry.manifests[row.tool].effect == "local_marker":
                     await self._mark(db, lease, receipt, now)
                 elif self.registry.manifests[row.tool].effect == "workspace_artifact":

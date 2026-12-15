@@ -29,6 +29,13 @@ from agentos.models import (
     ModelRoute,
     UsageAttempt,
 )
+from agentos.observability import (
+    EvalComparisonView,
+    EvalRunView,
+    EvalSuiteRequest,
+    SpanView,
+    WorkspaceMetrics,
+)
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.security import (
     ApprovalDecision,
@@ -60,6 +67,12 @@ from agentos_server.fixture_worker import work_fixtures
 from agentos_server.mcp_client import activate_mcp, load_mcp_config
 from agentos_server.mcp_server import create_streamable_http_manager
 from agentos_server.memory import Conflict, MemoryStore, Missing
+from agentos_server.observability import (
+    EvalRepository,
+    ObservabilityError,
+    TraceRepository,
+    collect_metrics,
+)
 from agentos_server.plugins import activate
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.providers.config import GatewayConfig, ProviderError
@@ -661,6 +674,82 @@ def create_app(
         scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> SandboxStatus:
         return sandbox.status()
+
+    @app.exception_handler(ObservabilityError)
+    async def observability_error(request: Request, exc: ObservabilityError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.post(
+        "/api/v1/evals/runs",
+        status_code=201,
+        response_model=EvalRunView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": EvalSuiteRequest.model_json_schema()}},
+            }
+        },
+    )
+    async def run_eval_suite(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> EvalRunView:
+        suite = await read_json(request, EvalSuiteRequest)
+        async with engine.begin() as db:
+            return await EvalRepository(db, scope.workspace_id).run_suite(suite)
+
+    @app.get("/api/v1/evals/runs", response_model=list[EvalRunView])
+    async def list_eval_runs(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[EvalRunView]:
+        async with engine.connect() as db:
+            return await EvalRepository(db, scope.workspace_id).list()
+
+    @app.get("/api/v1/evals/compare", response_model=EvalComparisonView)
+    async def compare_eval_runs(
+        baseline: Annotated[str, Query(pattern=r"^[0-9a-f]{32}$")],
+        candidate: Annotated[str, Query(pattern=r"^[0-9a-f]{32}$")],
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> EvalComparisonView:
+        async with engine.connect() as db:
+            return await EvalRepository(db, scope.workspace_id).compare(baseline, candidate)
+
+    @app.get("/api/v1/evals/runs/{eval_id}", response_model=EvalRunView)
+    async def get_eval_run(
+        eval_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> EvalRunView:
+        async with engine.connect() as db:
+            item = await EvalRepository(db, scope.workspace_id).get(eval_id)
+        if item is None:
+            raise Denial(404, "not_found", "Evaluation run not found")
+        return item
+
+    @app.get("/api/v1/traces", response_model=list[SpanView])
+    async def list_traces(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        run_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}$")] = None,
+        trace_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}$")] = None,
+    ) -> list[SpanView]:
+        async with engine.connect() as db:
+            return await TraceRepository(db, scope.workspace_id).list_spans(
+                run_id=run_id, trace_id=trace_id
+            )
+
+    @app.get("/api/v1/traces/{trace_id}/otlp")
+    async def export_otlp_trace(
+        trace_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> dict[str, Any]:
+        async with engine.connect() as db:
+            return await TraceRepository(db, scope.workspace_id).export_otlp(trace_id)
+
+    @app.get("/api/v1/metrics", response_model=WorkspaceMetrics)
+    async def workspace_metrics(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkspaceMetrics:
+        async with engine.connect() as db:
+            return await collect_metrics(db, scope.workspace_id)
 
     def expected_revision(request: Request) -> int:
         values = request.headers.getlist("if-match")

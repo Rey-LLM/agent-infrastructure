@@ -490,10 +490,33 @@ async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | Ste
     )
     result = outcome.model_dump(mode="json") if isinstance(outcome, FixtureResult) else None
     # The run lock serializes cancellation, reassignment and successor evaluation.
+    started_at = await db.scalar(
+        select(attempts.c.started_at).where(
+            key.history, attempts.c.node_id == name, attempts.c.fence == lease.fence
+        )
+    )
     await db.execute(
         attempts.update()
         .where(key.history, attempts.c.node_id == name, attempts.c.fence == lease.fence)
         .values(status=state, finished_at=now, error_code=error)
+    )
+    from agentos_server.observability import TraceRepository
+
+    await TraceRepository(db, key.workspace).record_span(
+        trace_id=key.run_id,
+        run_id=key.run_id,
+        node_id=name,
+        name=f"step:{name}",
+        kind="step",
+        status="error" if error else "ok",
+        started_at=int(started_at) if started_at is not None else now,
+        ended_at=now,
+        attributes={
+            "fence": lease.fence,
+            "state": state,
+            "node_kind": lease.node.kind,
+            **({"error_code": error} if error else {}),
+        },
     )
     await db.execute(
         jobs.update()
