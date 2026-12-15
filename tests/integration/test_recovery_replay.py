@@ -9,20 +9,26 @@ from uuid import uuid4
 
 import pytest
 from agentos.recovery import ScheduleCreate
+from agentos.runs import RunRequest
+from agentos.security import ApprovalDecision
+from agentos_server.broker import ToolRegistry
 from agentos_server.database import workflow_schedules
 from agentos_server.fixture import ChecklistModel
 from agentos_server.fixture_worker import run_one
 from agentos_server.recovery import (
     CheckpointRepository,
+    RecoveryError,
     ScheduleRepository,
     replay_run,
     tick_schedules,
 )
-from agentos_server.run_repository import RunRepository
+from agentos_server.run_repository import RunRejected, RunRepository
+from agentos_server.security import ApprovalRepository, ArtifactRepository
 from test_local_foundation import cli, get, request, server
 from test_postgres_foundation import postgres_url as postgres_url
 from test_scheduler import engine as engine
 from test_scheduler import submit
+from test_security_approvals import approval_workflow
 from test_workflow_http import EXAMPLE
 
 pytestmark = pytest.mark.recovery_replay
@@ -188,3 +194,101 @@ def test_http_checkpoints_replay_fork_and_schedule_loop(tmp_path: Path) -> None:
                 break
             time.sleep(0.1)
         assert current["status"] == "completed" and current["last_run_id"] is not None
+
+
+@pytest.mark.asyncio
+async def test_final_fork_settles_without_dispatch_and_preserves_idempotency(engine):
+    key = await submit(engine)
+    async with engine.connect() as db:
+        with pytest.raises(RecoveryError, match="terminal"):
+            await replay_run(db, key.workspace, key.run_id)
+    while await run_one(engine, "source", ChecklistModel()):
+        pass
+    async with engine.begin() as db:
+        repo = CheckpointRepository(db, key.workspace)
+        checkpoints = await repo.list_for_run(key.run_id)
+        final = next(cp for cp in checkpoints if cp.node_id == "review")
+        child = await repo.fork(final.id, "owner", "fork")
+        assert child.status == "succeeded" and child.result.model_calls == 0
+        assert await repo.fork(final.id, "owner", "fork") == child
+        assert (await replay_run(db, key.workspace, child.id)).comparison == "match"
+        with pytest.raises(RunRejected, match="idempotency_conflict"):
+            await repo.fork(checkpoints[0].id, "owner", "fork")
+        with pytest.raises(RunRejected, match="idempotency_conflict"):
+            await RunRepository(db, key.workspace).admit(
+                RunRequest(workflow_id=child.workflow_id, revision=child.revision), "owner", "fork"
+            )
+        with pytest.raises(RunRejected, match="idempotency_conflict"):
+            await repo.fork(final.id, "owner", "key")
+        assert await CheckpointRepository(db, "neighbor").get(final.id) is None
+    assert not await run_one(engine, "extra", ChecklistModel())
+
+
+@pytest.mark.asyncio
+async def test_fork_reopens_approval_before_write(engine):
+    key = await submit(engine, approval_workflow())
+    registry = ToolRegistry(enable_artifacts=True)
+
+    async def drain():
+        while await run_one(engine, "worker", ChecklistModel(), registry):
+            pass
+
+    await drain()
+    async with engine.begin() as db:
+        approvals = ApprovalRepository(db, key.workspace)
+        (pending,) = await approvals.list("pending")
+        await approvals.decide(pending.id, "owner", ApprovalDecision(decision="approve"))
+    await drain()
+    async with engine.begin() as db:
+        repo = CheckpointRepository(db, key.workspace)
+        checkpoints = await repo.list_for_run(key.run_id)
+        published = next(cp for cp in checkpoints if cp.node_id == "publisher")
+        child = await repo.fork(published.id, "owner", "new-operation")
+    await drain()
+    async with engine.begin() as db:
+        assert not await ArtifactRepository(db, key.workspace).list(child.id)
+        approvals = ApprovalRepository(db, key.workspace)
+        (second,) = await approvals.list("pending")
+        assert second.run_id == child.id and second.id != pending.id
+        await approvals.decide(second.id, "owner", ApprovalDecision(decision="deny"))
+    await drain()
+    async with engine.connect() as db:
+        assert len(await ArtifactRepository(db, key.workspace).list()) == 1
+        assert (await RunRepository(db, key.workspace).get(child.id)).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_fork_rechecks_predicates_and_replay_flags_missing_memory(engine):
+    graph = {
+        "schema_version": 1,
+        "output": "branch",
+        "max_model_calls": 1,
+        "nodes": [
+            {
+                "kind": "fixture_agent",
+                "id": "a",
+                "required_terms": ["missing"],
+                "memory_query": "notes",
+            },
+            {
+                "kind": "transform",
+                "id": "branch",
+                "depends_on": ["a"],
+                "select": "missing",
+                "when": "all_present",
+            },
+        ],
+    }
+    key = await submit(engine, graph)
+    assert await run_one(engine, "source", ChecklistModel())
+    async with engine.begin() as db:
+        repo = CheckpointRepository(db, key.workspace)
+        (first,) = await repo.list_for_run(key.run_id)
+        child = await repo.fork(first.id, "owner", "fresh")
+        assert child.status == "succeeded" and child.result.findings == []
+        events = await RunRepository(db, key.workspace).events(child.id)
+        assert [event.type for event in events] == ["run.queued", "step.skipped", "run.succeeded"]
+        result = await replay_run(db, key.workspace, key.run_id)
+        assert not result.deterministic and result.comparison == "incomplete"
+        assert result.steps_replayed == 0
+        assert [d.reason for d in result.diffs] == ["uncaptured_memory", "uncaptured_dependency"]

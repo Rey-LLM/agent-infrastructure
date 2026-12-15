@@ -29,6 +29,7 @@ class ReplayDiff(StrictInput):
     recorded_findings: list[Finding]
     replayed_findings: list[Finding]
     matched: bool
+    reason: str | None = None
     recorded_status: str | None = None
     replayed_status: str | None = None
 
@@ -38,6 +39,7 @@ class ReplayResult(StrictInput):
     workflow_id: ResourceId
     revision: RevisionId
     deterministic: bool
+    comparison: Literal["match", "different", "incomplete"] = "incomplete"
     steps_replayed: int
     side_effects_suppressed: int
     recorded_status: str

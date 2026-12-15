@@ -2,7 +2,7 @@
 
 ## Current phase and Git
 
-Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. This update covers persistence safeguards and redaction on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
+Reviewed main from `216dc3a` and reproduced 139 offline and 37 service tests. Persistence safeguards shipped at `ab01331`. This update covers checkpoint forks and honest offline replay on the 0.1.0rc1 development line. See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md) and [release gates](RELEASE_READINESS.md). Use `git log -1` and `git status --short --branch` to reconcile the exact checkout.
 
 ## Bootstrap and storage
 
@@ -29,11 +29,11 @@ Commands below ran locally on Windows x64 with CPython 3.12.16, SQLite 3.55.0, d
 
 | Gate | Result |
 | --- | --- |
-| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, **143 passed** (39 deselected: 38 PostgreSQL/Qdrant service tests + 1 gated live paid-API smoke test). Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
-| `python scripts/test_postgres.py --bin <pg17-bin>` with `AGENTOS_TEST_QDRANT_BIN=<qdrant>` | Exit 0, **38 passed** (144 deselected) against real disposable PostgreSQL 17 and real Qdrant. Covers storage migrations (`0011`), scheduler leases/crash recovery, 7 gateway budget/precision checks, 5 memory + live Qdrant outage/restart/reindex checks, 8 broker + plugin + MCP checks, durable approvals & artifacts, evals/traces, checkpoints/replay/cron schedules, and hosted PostgreSQL multi-tenant RBAC isolation. |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, 143 passed at ab01331. After the recovery changes, 15 offline recovery, scheduler, release and SDK tests passed using `pytest -q -m 'not requires_services' tests/integration/test_{recovery_replay,release_readiness,scheduler,sdk_cli}.py` (expand names in PowerShell). Covers Phases 1–12 plus secret guards, prompt-injection framing, sandbox validation, cron scheduling, UI hardening, and full SDK/CLI parity. |
+| `python scripts/test_postgres.py --bin <pg17-bin>` with `AGENTOS_TEST_QDRANT_BIN=<qdrant>` | Exit 0, **41 passed** (147 deselected) against real disposable PostgreSQL 17 and real Qdrant. Covers storage migrations (`0011`), scheduler leases/crash recovery, 7 gateway budget/precision checks, 5 memory + live Qdrant outage/restart/reindex checks, 8 broker + plugin + MCP checks, durable approvals & artifacts, evals/traces, checkpoints/replay/cron schedules, and hosted PostgreSQL multi-tenant RBAC isolation. |
 | `ruff check .`, `ruff format --check .`, `mypy packages`, `node --check .../app.js`, `git diff --check` | Exit 0. Formatting verified, strict mypy covered 59 source files with 0 errors; UI JS syntax verified. |
 | Isolated `v0.1.0rc1` wheel build and [plugin smoke procedure](examples/plugin/README.md) | Exit 0. Built `agentos-client==0.1.0rc1`, `agentos-server==0.1.0rc1`, and `agentos-example-notes==1.0.0`, installed into a fresh venv away from the checkout, verified `agentos --version` (`0.1.0rc1`), initialized schema `0011_schedule_cron_and_indexes`, and passed plugin activation + deactivation denial checks. |
 
 ## Open gates and next task
 
-Next verify recovery for terminal and approval checkpoints and exercise the UI against Chrome. Remaining gates include authorized live provider smoke (`AGENTOS_LIVE_SMOKE=enabled`), live Linux `bubblewrap`/container sandbox verification on a Linux host, Linux/macOS CI lane execution, and optional browser E2E automation. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Next exercise the UI against Chrome. Terminal, conditional, missing-input and approval checkpoint cases pass on SQLite and PostgreSQL. Remaining gates include authorized live provider smoke (`AGENTOS_LIVE_SMOKE=enabled`), live Linux `bubblewrap`/container sandbox verification on a Linux host, Linux/macOS CI lane execution, and optional browser E2E automation. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

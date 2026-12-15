@@ -20,3 +20,9 @@ Redaction uses a bounded list of known patterns. It cannot detect every credenti
 - Plugins execute as the service account. MCP and prompt checks reduce specific risks. They cannot establish that arbitrary programs are safe.
 - Hosted RBAC tests exercise disposable PostgreSQL and signed identities. The local UI connects to a local owner profile. The container and hosted deployment need separate verification.
 - The workflow engine runs checklist fixtures. The gateway exposes real wire adapters separately. Live-provider behavior, billing and remote service limits remain unverified.
+
+## Checkpoint recovery and comparison
+
+A finished snapshot used to produce a queued child with no runnable steps. Conditional children could also become ready without applying predicates, and fork admission did not distinguish two different checkpoint IDs. The scheduler now resolves restored state in the admission transaction using the normal transition routine. A fork records its source in the existing workspace audit table. Only closed, successful dependencies carry forward. Recovered decisions require fresh consent.
+
+Offline replay previously substituted release notes for external tools and ignored missing memory context. It now marks affected paths incomplete. A recorded decision can explain an old result without transferring permission to a new run. Regression cases in `test_recovery_replay.py` ran on both databases. Historical forks without origin metadata cannot be reliably matched to an incoming checkpoint retry.

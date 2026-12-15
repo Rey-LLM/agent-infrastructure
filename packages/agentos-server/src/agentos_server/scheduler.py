@@ -372,7 +372,7 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
             inputs.append(
                 FixtureResult(findings=[], model_calls=0, failures={name: parent.error_code})
             )
-    spent = sum(item.result["tool_calls"] for item in rows if item.result)
+    spent = sum(item.result["tool_calls"] for item in rows if item.result and item.fence > 0)
     return Claim(key, node, owner, fence, spec, inputs, spec.max_tool_calls - spent, row.actor_id)
 
 
@@ -543,10 +543,15 @@ async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | Ste
         await key.fail(db, error)
         return True
 
+    return await advance(db, key, lease.spec, now)
+
+
+async def advance(db: AsyncConnection, key: RunKey, spec: WorkflowSpec, now: int) -> bool:
+    """Resolve predicates and terminal state under the owning run transaction."""
     rows = (await db.execute(select(jobs).where(key.steps).order_by(jobs.c.position))).all()
     states = {j.node_id: j.status for j in rows}
     outputs = {j.node_id: FixtureResult.model_validate(j.result) for j in rows if j.result}
-    nodes = {n.id: n for n in lease.spec.nodes}
+    nodes = {n.id: n for n in spec.nodes}
     for job in rows:
         if job.status != "blocked":
             continue
@@ -570,7 +575,7 @@ async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | Ste
             await key.event(db, "step.skipped", node.id)
     if any(status in PENDING for status in states.values()):
         return True
-    final = outputs.get(lease.spec.output, FixtureResult(findings=[], model_calls=0))
+    final = outputs.get(spec.output, FixtureResult(findings=[], model_calls=0))
     final.model_calls, final.tool_calls = await usage(db, key)
     await db.execute(
         runs.update()

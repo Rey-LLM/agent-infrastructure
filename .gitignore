@@ -234,3 +234,6 @@ plugins.json
 /OSS_APPLICATION_DRAFT.md
 /output/playwright/
 /.playwright-cli/
+/tests/browser/node_modules/
+/tests/browser/test-results/
+/tests/browser/playwright-report/

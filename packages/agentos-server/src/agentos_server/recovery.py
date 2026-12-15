@@ -22,11 +22,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from agentos_server.database import jobs, run_checkpoints, tool_operations, workflow_schedules
+from agentos_server.database import (
+    approvals,
+    jobs,
+    run_checkpoints,
+    tool_operations,
+    workflow_schedules,
+)
 from agentos_server.diagnostics import emit
 from agentos_server.fixture import RELEASE_NOTES, ChecklistModel, StepFailure, evaluate
 from agentos_server.run_repository import RunRepository
-from agentos_server.scheduler import RunKey, now_ms
+from agentos_server.scheduler import ACTIVE, RunKey, advance, now_ms
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 
@@ -237,50 +243,35 @@ class CheckpointRepository:
             RunRequest(workflow_id=source_run.workflow_id, revision=source_run.revision),
             actor_id,
             idempotency_key,
+            checkpoint_id=checkpoint_id,
         )
         if not created:
             return new_run
 
         now = await now_ms(self._db)
         key = RunKey(self._workspace, new_run.id)
-        restored_states: dict[str, str] = {}
-        for node in pinned.spec.nodes:
-            saved_state = cp.step_states.get(node.id)
-            saved_output = cp.step_outputs.get(node.id)
-            if saved_state == "succeeded" and saved_output is not None:
-                restored_states[node.id] = "succeeded"
+        # Only restore a closed, successful prefix. A decision and everything
+        # depending on it must go through the new run's own approval process.
+        retained: set[str] = set()
+        nodes = {node.id: node for node in pinned.spec.nodes}
+        for name in compile_workflow(pinned.spec).execution_order:
+            node = nodes[name]
+            if isinstance(node, Approval) or not retained.issuperset(node.depends_on):
+                continue
+            saved = cp.step_outputs.get(name)
+            if cp.step_states.get(name) == "succeeded" and saved is not None:
+                retained.add(name)
                 await self._db.execute(
                     jobs.update()
-                    .where(key.steps, jobs.c.node_id == node.id)
+                    .where(key.steps, jobs.c.node_id == name)
                     .values(
-                        status="succeeded",
-                        result=saved_output.model_dump(mode="json"),
-                        available_at=now,
+                        status="succeeded", result=saved.model_dump(mode="json"), available_at=now
                     )
                 )
-            elif saved_state == "skipped":
-                restored_states[node.id] = "skipped"
-                await self._db.execute(
-                    jobs.update()
-                    .where(key.steps, jobs.c.node_id == node.id)
-                    .values(status="skipped", available_at=now)
-                )
-            else:
-                restored_states[node.id] = "pending"
-
-        for node in pinned.spec.nodes:
-            if restored_states[node.id] != "pending":
-                continue
-            parents_done = all(
-                restored_states.get(p) in {"succeeded", "skipped"} for p in node.depends_on
-            )
-            target_status = "ready" if parents_done else "blocked"
-            await self._db.execute(
-                jobs.update()
-                .where(key.steps, jobs.c.node_id == node.id)
-                .values(status=target_status, available_at=now)
-            )
-        return new_run
+        await advance(self._db, key, pinned.spec, now)
+        result = await RunRepository(self._db, self._workspace).get(new_run.id)
+        assert result is not None
+        return result
 
 
 async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> ReplayResult:
@@ -288,6 +279,8 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
     run_view = await RunRepository(db, workspace_id).get(run_id)
     if run_view is None:
         raise RecoveryError("not_found", "Run not found", 404)
+    if run_view.status in ACTIVE:
+        raise RecoveryError("run_active", "Wait for a terminal run before comparing results", 409)
     pinned = await WorkflowRepository(db, workspace_id).get(run_view.workflow_id, run_view.revision)
     if pinned is None:
         raise RecoveryError("workflow_not_found", "Workflow revision not found", 404)
@@ -299,11 +292,15 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
         await db.execute(select(jobs).where(key.steps).order_by(jobs.c.position))
     ).all()
     recorded_by_id = {str(row.node_id): row for row in recorded_rows}
-    approved_nodes = {
-        str(row.node_id)
-        for row in recorded_rows
-        if isinstance(nodes.get(str(row.node_id)), Approval) and row.status == "succeeded"
-    }
+    approved_nodes = set(
+        await db.scalars(
+            select(approvals.c.node_id).where(
+                approvals.c.workspace_id == workspace_id,
+                approvals.c.run_id == run_id,
+                approvals.c.status == "approved",
+            )
+        )
+    )
     tool_rows = (
         await db.execute(
             select(tool_operations).where(
@@ -331,6 +328,37 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
         )
         rec_row = recorded_by_id.get(node_id)
         rec_status = str(rec_row.status) if rec_row is not None else None
+        reason: str | None = None
+        if rec_row is None:
+            reason = "missing_step"
+        elif any(statuses.get(p) == "unavailable" for p in parents):
+            reason = "uncaptured_dependency"
+        elif rec_status == "cancelled":
+            reason = "cancelled_step"
+        elif not skip and isinstance(node, FixtureAgent):
+            if node.memory_query:
+                reason = "uncaptured_memory"
+            elif node.tools and node.tools[0].startswith(("plugin_", "mcp_")):
+                reason = "uncaptured_tool_output"
+        if reason:
+            statuses[node_id] = "unavailable"
+            recorded = (
+                FixtureResult.model_validate(rec_row.result).findings
+                if rec_row is not None and rec_row.result
+                else []
+            )
+            diffs.append(
+                ReplayDiff(
+                    node_id=node_id,
+                    recorded_findings=recorded,
+                    replayed_findings=[],
+                    matched=False,
+                    reason=reason,
+                    recorded_status=rec_status,
+                    replayed_status="unavailable",
+                )
+            )
+            continue
         if skip:
             statuses[node_id] = "skipped"
             diffs.append(
@@ -366,12 +394,19 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
                 if rec_row is not None and rec_row.result is not None
                 else []
             )
+            same = (
+                rec_row is not None
+                and rec_row.result is not None
+                and FixtureResult.model_validate(rec_row.result) == replayed
+                and rec_status == "succeeded"
+            )
             diffs.append(
                 ReplayDiff(
                     node_id=node_id,
                     recorded_findings=rec_findings,
                     replayed_findings=replayed.findings,
-                    matched=(rec_findings == replayed.findings and rec_status == "succeeded"),
+                    matched=same,
+                    reason=None if same else "output_or_status_changed",
                     recorded_status=rec_status,
                     replayed_status="succeeded",
                 )
@@ -383,7 +418,10 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
                     node_id=node_id,
                     recorded_findings=[],
                     replayed_findings=[],
-                    matched=rec_status == "failed",
+                    matched=rec_status == "failed"
+                    and rec_row is not None
+                    and rec_row.error_code == exc.code,
+                    reason=exc.code,
                     recorded_status=rec_status,
                     replayed_status="failed",
                 )
@@ -397,15 +435,25 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
                 break
 
     final = outputs.get(pinned.spec.output, FixtureResult(findings=[], model_calls=0))
-    deterministic = all(d.matched for d in diffs) and (
-        run_view.result is None or run_view.result.findings == final.findings
+    incomplete = "unavailable" in statuses.values() or len(diffs) != len(nodes)
+    deterministic = (
+        not incomplete
+        and all(d.matched for d in diffs)
+        and (
+            run_view.result is None
+            or (
+                run_view.result.findings == final.findings
+                and run_view.result.failures == final.failures
+            )
+        )
     )
     return ReplayResult(
         run_id=run_id,
         workflow_id=run_view.workflow_id,
         revision=run_view.revision,
         deterministic=deterministic,
-        steps_replayed=len(diffs),
+        comparison="incomplete" if incomplete else ("match" if deterministic else "different"),
+        steps_replayed=sum(d.replayed_status != "unavailable" for d in diffs),
         side_effects_suppressed=max(side_effects_suppressed, len(tool_rows)),
         recorded_status=run_view.status,
         diffs=diffs,

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from agentos_server.database import run_events, runs, workspaces
+from agentos_server.database import audit_records, run_events, runs, workspaces
 from agentos_server.scheduler import ACTIVE, RunKey
 from agentos_server.workflow_repository import WorkflowRepository
 
@@ -33,7 +33,9 @@ class RunRepository:
         self._connection = connection
         self._workspace_id = workspace_id
 
-    async def _previous(self, request: RunRequest, actor_id: str, key: str) -> RunView | None:
+    async def _previous(
+        self, request: RunRequest, actor_id: str, key: str, checkpoint_id: str | None
+    ) -> RunView | None:
         result = await self._connection.execute(
             select(runs).where(
                 runs.c.workspace_id == self._workspace_id,
@@ -44,11 +46,25 @@ class RunRepository:
         row = result.mappings().one_or_none()
         if row is None:
             return None
-        if row["workflow_id"] != request.workflow_id or row["revision"] != request.revision:
+        # A fork shares the admission key namespace but must match its exact source.
+        origin = await self._connection.scalar(
+            select(audit_records.c.revision).where(
+                audit_records.c.workspace_id == self._workspace_id,
+                audit_records.c.id == row["id"],
+                audit_records.c.action == "run.forked",
+            )
+        )
+        if (
+            row["workflow_id"] != request.workflow_id
+            or row["revision"] != request.revision
+            or origin != checkpoint_id
+        ):
             raise RunRejected("idempotency_conflict")
         return RunView.model_validate(row)
 
-    async def admit(self, request: RunRequest, actor_id: str, key: str) -> tuple[RunView, bool]:
+    async def admit(
+        self, request: RunRequest, actor_id: str, key: str, *, checkpoint_id: str | None = None
+    ) -> tuple[RunView, bool]:
         if self._connection.dialect.name == "postgresql":
             # Serialize the bounded queue count and reservation within one workspace.
             await self._connection.execute(
@@ -56,7 +72,7 @@ class RunRepository:
                 .where(workspaces.c.id == self._workspace_id)
                 .with_for_update()
             )
-        prior = await self._previous(request, actor_id, key)
+        prior = await self._previous(request, actor_id, key, checkpoint_id)
         if prior is not None:
             return prior, False
         workflow = WorkflowRepository(self._connection, self._workspace_id)
@@ -88,10 +104,22 @@ class RunRepository:
             .returning(runs.c.id)
         )
         if (await self._connection.execute(statement)).scalar_one_or_none() is None:
-            prior = await self._previous(request, actor_id, key)
+            prior = await self._previous(request, actor_id, key, checkpoint_id)
             if prior is None:
                 raise RuntimeError("An idempotent run disappeared during admission.")
             return prior, False
+        if checkpoint_id is not None:
+            await self._connection.execute(
+                audit_records.insert().values(
+                    workspace_id=self._workspace_id,
+                    id=run_id,
+                    actor_id=actor_id,
+                    action="run.forked",
+                    resource_id=run_id,
+                    revision=checkpoint_id,
+                    timestamp=_timestamp(),
+                )
+            )
         key_scope = RunKey(self._workspace_id, run_id)
         await key_scope.enqueue(self._connection, pinned.spec)
         await key_scope.event(self._connection, "run.queued")
