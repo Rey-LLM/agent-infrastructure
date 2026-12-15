@@ -10,11 +10,12 @@ Open `http://127.0.0.1:8765/ui` in a local browser and paste the contents of `lo
 
 ## Features
 
-- **Workspace Overview**: live metrics (`/api/v1/metrics`), tool catalog (`/api/v1/tools`), and sandbox policy status (`/api/v1/sandbox/status`).
-- **Visual DAG Workflow Editor**: interactive SVG DAG graph synced with the workflow JSON specification, node templates (`fixture_agent`, durable `approval`, `join`), validation, publication, and run submission.
-- **Runs, Checkpoints & Offline Replay**: inspect runs (`/api/v1/runs`), step attempts, checkpoints, cancel active runs, and run deterministic zero-side-effect replay.
-- **Approvals & Artifacts**: approve or deny pending durable approvals and inspect published SHA-256 workspace artifacts.
-- **Evaluations, Traces, Schedules & Memory**: view evaluation runs, structured trace spans, recurring schedules, and search private lexical memory.
+- **Workspace Overview**: KPI cards (`/api/v1/metrics`), tool catalog (`/api/v1/tools`), pending approval badge, and recent runs feed.
+- **Visual DAG Workflow Studio**: interactive drag-and-drop SVG DAG canvas with zoom controls, curved edges, preset templates (Release Review, Approval-Gated Publish, Memory Review, Conditional Branch), live Node Inspector drawer, published workflow library (`/api/v1/workflows`), validation, publication, and run execution.
+- **Runs, Execution Graph & Offline Replay**: live status-colored execution DAG, step/attempt/event/tool tabs, durable checkpoints with one-click Fork, deterministic replay diff table, and proportional trace waterfall with OTLP JSON export.
+- **Approvals & Artifacts Center**: filterable durable approval queue with reason entry and one-click Approve/Deny, plus SHA-256 verified artifact preview and copy.
+- **Evaluations & Regression Studio**: interactive offline evaluation suite runner and side-by-side baseline vs candidate regression comparison.
+- **Model Gateway, Schedules, Memory, Session State & Sandbox**: inspect gateway routes and budget progress bars, create interval or 5-field cron schedules with Run Now / Pause / Resume / Cancel, manage private memory and optimistic session state history, inspect MCP servers, and run safe sandbox policy dry-run checks.
 
 ## Security controls
 

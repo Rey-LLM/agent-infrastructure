@@ -41,14 +41,20 @@ def test_ui_disabled_by_default_and_hardened_when_enabled(tmp_path: Path) -> Non
         assert headers["x-frame-options"] == "DENY"
         assert headers["referrer-policy"] == "no-referrer"
         assert headers["cache-control"] == "no-store"
-        assert "AgentOS Local Control Plane" in html
+        assert "AgentOS Control Plane" in html
         assert "dag-canvas" in html
+        assert "node-inspector" in html
+        assert "run-dag-canvas" in html
+        assert "sb-check-btn" in html
         assert token not in html
         assert "https://" not in html
+        assert "style=" not in html
 
         js_status, js_headers, js = _raw_get(port, "/ui/app.js")
         assert js_status == 200
         assert "renderDag" in js
+        assert "renderNodeInspector" in js
+        assert "renderRunMiniDag" in js
         assert token not in js
         assert "https://" not in js
         assert "script-src 'self'" in js_headers["content-security-policy"]

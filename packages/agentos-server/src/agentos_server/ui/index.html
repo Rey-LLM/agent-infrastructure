@@ -3,153 +3,430 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentOS Local Control Plane</title>
+  <title>AgentOS Control Plane</title>
   <link rel="stylesheet" href="/ui/styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="dot"></span>
-      <strong>AgentOS</strong>
-      <span class="badge">Local Control Plane</span>
+      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <circle cx="8" cy="8" r="2" fill="currentColor"/>
+        <circle cx="16" cy="8" r="2" fill="currentColor"/>
+        <circle cx="12" cy="16" r="2" fill="currentColor"/>
+        <line x1="8" y1="8" x2="12" y2="16" stroke="currentColor" stroke-width="1.5"/>
+        <line x1="16" y1="8" x2="12" y2="16" stroke="currentColor" stroke-width="1.5"/>
+      </svg>
+      <div>
+        <strong>AgentOS</strong>
+        <span class="subtitle">Local Control Plane</span>
+      </div>
+      <span id="health-pill" class="pill pill-muted">Checking...</span>
     </div>
     <div class="auth-bar">
+      <label class="toggle-wrap" title="Auto-refresh active views every 5 seconds">
+        <input id="auto-refresh-toggle" type="checkbox">
+        <span>Auto-refresh</span>
+      </label>
       <input id="token-input" type="password" placeholder="Paste local.token bearer credential" autocomplete="off">
-      <button id="connect-btn" class="primary">Connect</button>
-      <span id="conn-status" class="status-pill">Disconnected</span>
+      <button id="connect-btn" class="btn btn-primary">Connect</button>
+      <span id="conn-status" class="pill pill-muted">Disconnected</span>
     </div>
   </header>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview">Overview</button>
-    <button class="tab" data-tab="editor">Visual DAG Editor</button>
-    <button class="tab" data-tab="runs">Runs &amp; Replay</button>
-    <button class="tab" data-tab="approvals">Approvals &amp; Artifacts</button>
-    <button class="tab" data-tab="observability">Evals &amp; Traces</button>
-    <button class="tab" data-tab="schedules">Schedules &amp; Memory</button>
-  </nav>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Control Plane Sections">
+      <button class="nav-item active" data-tab="overview">
+        <span>Overview</span>
+      </button>
+      <button class="nav-item" data-tab="editor">
+        <span>Visual DAG Studio</span>
+      </button>
+      <button class="nav-item" data-tab="runs">
+        <span>Runs &amp; Replay</span>
+      </button>
+      <button class="nav-item" data-tab="approvals">
+        <span>Approvals &amp; Artifacts</span>
+        <span id="nav-approval-badge" class="nav-badge hidden">0</span>
+      </button>
+      <button class="nav-item" data-tab="observability">
+        <span>Evals &amp; Traces</span>
+      </button>
+      <button class="nav-item" data-tab="gateway">
+        <span>Model Gateway</span>
+      </button>
+      <button class="nav-item" data-tab="schedules">
+        <span>Schedules &amp; Memory</span>
+      </button>
+      <button class="nav-item" data-tab="security">
+        <span>Security &amp; Sandbox</span>
+      </button>
+    </aside>
 
-  <main class="content">
-    <section id="tab-overview" class="panel active">
-      <div class="section-head">
-        <h2>Workspace Overview</h2>
-        <button id="refresh-overview">Refresh</button>
-      </div>
-      <div id="metrics-grid" class="grid-4"></div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Tool Catalog</h3>
-          <div id="tools-list" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>Sandbox Policy Status</h3>
-          <pre id="sandbox-box" class="code-box">Connect to inspect sandbox status.</pre>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-editor" class="panel">
-      <div class="section-head">
-        <h2>Visual DAG Workflow Editor</h2>
-        <div class="toolbar">
-          <input id="wf-id" type="text" value="release-review" placeholder="workflow_id">
-          <button id="add-agent-btn">+ Agent Node</button>
-          <button id="add-approval-btn">+ Durable Approval</button>
-          <button id="add-join-btn">+ Join Node</button>
-          <button id="validate-wf-btn">Validate</button>
-          <button id="publish-wf-btn" class="primary">Publish &amp; Run</button>
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>DAG Graph Canvas</h3>
-          <svg id="dag-canvas" viewBox="0 0 760 380" class="dag-svg"></svg>
-          <div id="wf-feedback" class="feedback"></div>
-        </div>
-        <div class="card">
-          <h3>Workflow JSON Specification</h3>
-          <textarea id="wf-json" class="editor-area" spellcheck="false"></textarea>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-runs" class="panel">
-      <div class="section-head">
-        <h2>Runs, Checkpoints &amp; Deterministic Replay</h2>
-        <button id="refresh-runs">Refresh Runs</button>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Recent Runs</h3>
-          <div id="runs-list" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>Run Details</h3>
-          <div class="toolbar">
-            <button id="replay-run-btn">Offline Replay</button>
-            <button id="cancel-run-btn">Cancel Run</button>
+    <main class="workspace">
+      <!-- OVERVIEW -->
+      <section id="tab-overview" class="panel active">
+        <div class="panel-header">
+          <div>
+            <h1>Workspace Overview</h1>
+            <p class="muted">Real-time execution telemetry, tool capabilities, and recent runs.</p>
           </div>
-          <pre id="run-detail" class="code-box">Select a run to inspect steps, checkpoints, and replay results.</pre>
+          <button id="refresh-overview" class="btn">Refresh</button>
         </div>
-      </div>
-    </section>
-
-    <section id="tab-approvals" class="panel">
-      <div class="section-head">
-        <h2>Durable Approvals &amp; Workspace Artifacts</h2>
-        <button id="refresh-approvals">Refresh</button>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Approval Queue</h3>
-          <div id="approvals-list" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>Published Workspace Artifacts</h3>
-          <div id="artifacts-list" class="list"></div>
-          <pre id="artifact-detail" class="code-box"></pre>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-observability" class="panel">
-      <div class="section-head">
-        <h2>Evaluations &amp; Structured Traces</h2>
-        <button id="refresh-obs">Refresh</button>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Evaluation Runs</h3>
-          <div id="evals-list" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>Trace Spans</h3>
-          <div id="traces-list" class="list"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-schedules" class="panel">
-      <div class="section-head">
-        <h2>Schedules &amp; Private Memory</h2>
-        <button id="refresh-schedules">Refresh</button>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Workflow Schedules</h3>
-          <div id="schedules-list" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>Private Memory Search</h3>
-          <div class="toolbar">
-            <input id="mem-query" type="text" placeholder="Search query...">
-            <button id="mem-search-btn" class="primary">Search</button>
+        <div id="metrics-grid" class="kpi-grid"></div>
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Tool Catalog</h3>
+              <span id="tools-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="tools-list" class="scroll-list"></div>
           </div>
-          <pre id="mem-results" class="code-box"></pre>
+          <div class="card">
+            <div class="card-head">
+              <h3>Recent Runs</h3>
+              <span id="overview-runs-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="overview-runs-list" class="scroll-list"></div>
+          </div>
         </div>
-      </div>
-    </section>
-  </main>
+      </section>
+
+      <!-- VISUAL DAG STUDIO -->
+      <section id="tab-editor" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Visual DAG Workflow Studio</h1>
+            <p class="muted">Drag nodes to reposition, click any node to edit properties, validate, publish, and execute.</p>
+          </div>
+          <div class="toolbar">
+            <select id="wf-template" aria-label="Workflow Preset Template">
+              <option value="release_review">Template: Release Review (2 Agents + Join)</option>
+              <option value="approval_publish">Template: Approval-Gated Publish Journey</option>
+              <option value="memory_review">Template: Memory-Augmented Review</option>
+              <option value="conditional_branch">Template: Conditional Branch &amp; Transform</option>
+            </select>
+            <button id="load-template-btn" class="btn">Load Template</button>
+          </div>
+        </div>
+
+        <div class="editor-toolbar card">
+          <div class="toolbar">
+            <input id="wf-id" type="text" value="release-review" placeholder="workflow_id" aria-label="Workflow ID">
+            <button id="add-agent-btn" class="btn">+ Agent</button>
+            <button id="add-approval-btn" class="btn">+ Durable Approval</button>
+            <button id="add-join-btn" class="btn">+ Join</button>
+            <button id="add-transform-btn" class="btn">+ Transform</button>
+            <button id="add-fanout-btn" class="btn">+ Fan-Out</button>
+            <button id="auto-layout-btn" class="btn">Auto-Layout</button>
+            <button id="zoom-out-btn" class="btn" title="Zoom Out">-</button>
+            <button id="zoom-reset-btn" class="btn" title="Reset Zoom">100%</button>
+            <button id="zoom-in-btn" class="btn" title="Zoom In">+</button>
+          </div>
+          <div class="toolbar">
+            <button id="validate-wf-btn" class="btn">Validate</button>
+            <button id="publish-only-btn" class="btn">Publish Revision</button>
+            <button id="publish-wf-btn" class="btn btn-primary">Publish &amp; Run</button>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <div class="card canvas-card">
+            <div class="card-head">
+              <h3>Interactive DAG Canvas</h3>
+              <span id="wf-feedback" class="pill pill-muted">Ready</span>
+            </div>
+            <div class="canvas-wrap">
+              <svg id="dag-canvas" viewBox="0 0 880 420" class="dag-svg" role="img" aria-label="Workflow DAG Canvas"></svg>
+            </div>
+            <div class="card-head sub-head">
+              <h3>Workflow JSON Specification</h3>
+              <span class="muted small">Bidirectionally synced with canvas</span>
+            </div>
+            <textarea id="wf-json" class="code-editor" spellcheck="false" aria-label="Workflow JSON"></textarea>
+          </div>
+
+          <div class="studio-side">
+            <div class="card">
+              <div class="card-head">
+                <h3>Node Inspector</h3>
+                <button id="delete-node-btn" class="btn btn-danger btn-sm hidden">Delete</button>
+              </div>
+              <div id="node-inspector" class="inspector-body">
+                <p class="muted">Click a node on the canvas to inspect and edit its fields.</p>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>Published Workflows</h3>
+                <button id="refresh-workflows-btn" class="btn btn-sm">Refresh</button>
+              </div>
+              <div id="workflows-list" class="scroll-list compact-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RUNS & REPLAY -->
+      <section id="tab-runs" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Runs, Execution Graph &amp; Deterministic Replay</h1>
+            <p class="muted">Inspect step attempts, live execution DAG, checkpoints, fork runs, trace waterfalls, and zero-side-effect replay.</p>
+          </div>
+          <div class="toolbar">
+            <select id="runs-status-filter" aria-label="Filter Runs by Status">
+              <option value="">All Statuses</option>
+              <option value="running">Running</option>
+              <option value="waiting_approval">Waiting Approval</option>
+              <option value="succeeded">Succeeded</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <button id="refresh-runs" class="btn">Refresh Runs</button>
+          </div>
+        </div>
+
+        <div class="runs-grid">
+          <div class="card">
+            <div class="card-head">
+              <h3>Workspace Runs</h3>
+              <span id="runs-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="runs-list" class="scroll-list tall-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 id="selected-run-title">Run Inspector</h3>
+              <div class="toolbar">
+                <button id="replay-run-btn" class="btn btn-primary btn-sm">Offline Replay</button>
+                <button id="export-otlp-btn" class="btn btn-sm">Export OTLP</button>
+                <button id="cancel-run-btn" class="btn btn-danger btn-sm">Cancel Run</button>
+              </div>
+            </div>
+            <svg id="run-dag-canvas" viewBox="0 0 720 180" class="dag-svg mini-svg"></svg>
+            <div class="subtabs">
+              <button class="subtab active" data-subtab="steps">Steps</button>
+              <button class="subtab" data-subtab="events">Events</button>
+              <button class="subtab" data-subtab="tools">Tools</button>
+              <button class="subtab" data-subtab="checkpoints">Checkpoints</button>
+              <button class="subtab" data-subtab="replay">Replay Diff</button>
+              <button class="subtab" data-subtab="waterfall">Trace Waterfall</button>
+            </div>
+            <div id="run-subpanel" class="subpanel-body">
+              <p class="muted">Select a run to inspect details.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- APPROVALS & ARTIFACTS -->
+      <section id="tab-approvals" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Durable Approvals &amp; Workspace Artifacts</h1>
+            <p class="muted">Review pending approval gates and inspect SHA-256 verified workspace artifacts.</p>
+          </div>
+          <div class="toolbar">
+            <select id="approvals-filter" aria-label="Filter Approvals">
+              <option value="">All Approvals</option>
+              <option value="pending">Pending Only</option>
+              <option value="approved">Approved</option>
+              <option value="denied">Denied</option>
+              <option value="expired">Expired</option>
+            </select>
+            <button id="refresh-approvals" class="btn">Refresh</button>
+          </div>
+        </div>
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Approval Queue</h3>
+              <span id="approvals-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="approvals-list" class="scroll-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Workspace Artifacts</h3>
+              <button id="copy-artifact-btn" class="btn btn-sm hidden">Copy JSON</button>
+            </div>
+            <div id="artifacts-list" class="scroll-list compact-list"></div>
+            <pre id="artifact-detail" class="code-box">Select an artifact to preview its content and SHA-256 digest.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- EVALUATIONS & TRACES -->
+      <section id="tab-observability" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Evaluations &amp; Regression Studio</h1>
+            <p class="muted">Execute deterministic offline eval suites, compare revisions for regressions, and inspect traces.</p>
+          </div>
+          <button id="refresh-obs" class="btn">Refresh</button>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head"><h3>Run Evaluation Suite</h3></div>
+            <div class="form-stack">
+              <input id="eval-suite-name" type="text" value="release-check" placeholder="suite_name">
+              <select id="eval-workflow-select" aria-label="Target Workflow Revision"></select>
+              <textarea id="eval-cases-json" class="code-editor small-editor" spellcheck="false"></textarea>
+              <button id="run-eval-btn" class="btn btn-primary">Execute Offline Eval Suite</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Regression Comparison</h3></div>
+            <div class="toolbar">
+              <select id="eval-baseline-select" aria-label="Baseline Eval"></select>
+              <select id="eval-candidate-select" aria-label="Candidate Eval"></select>
+              <button id="compare-eval-btn" class="btn btn-primary btn-sm">Compare</button>
+            </div>
+            <pre id="eval-compare-out" class="code-box">Select baseline and candidate eval runs to compute score delta and regressions.</pre>
+            <div class="card-head sub-head"><h3>Recent Evaluation Runs</h3></div>
+            <div id="evals-list" class="scroll-list compact-list"></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Recent Workspace Trace Spans</h3>
+            <span id="traces-count" class="pill pill-muted">0</span>
+          </div>
+          <div id="traces-list" class="scroll-list compact-list"></div>
+        </div>
+      </section>
+
+      <!-- MODEL GATEWAY -->
+      <section id="tab-gateway" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Model Gateway &amp; Budget Ledger</h1>
+            <p class="muted">Inspect configured provider routes, declared capabilities, and workspace token/cost budgets.</p>
+          </div>
+          <button id="refresh-gateway" class="btn">Refresh</button>
+        </div>
+        <div id="gateway-state-banner" class="card muted">Connect to inspect Model Gateway configuration (requires <code>--enable-gateway</code>).</div>
+        <div class="split-2 mt-16">
+          <div class="card">
+            <div class="card-head"><h3>Workspace Budget</h3></div>
+            <div id="gateway-budget-box" class="form-stack"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Approved Routes &amp; Capabilities</h3></div>
+            <div id="gateway-routes-list" class="scroll-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCHEDULES & MEMORY -->
+      <section id="tab-schedules" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Schedules, Memory &amp; Session State</h1>
+            <p class="muted">Manage interval and cron workflow schedules, private actor memory, and optimistic session state.</p>
+          </div>
+          <button id="refresh-schedules" class="btn">Refresh</button>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head"><h3>Workflow Schedules</h3></div>
+            <div class="form-grid">
+              <input id="sched-name" type="text" placeholder="schedule name (e.g. hourly-review)">
+              <select id="sched-workflow-select" aria-label="Schedule Workflow"></select>
+              <select id="sched-mode" aria-label="Cadence Mode">
+                <option value="interval">Interval (seconds)</option>
+                <option value="cron">Cron (5-field UTC)</option>
+              </select>
+              <input id="sched-cadence" type="text" value="60" placeholder="60 or */15 * * * *">
+              <input id="sched-max-runs" type="number" min="1" placeholder="max_runs (optional)">
+              <button id="create-sched-btn" class="btn btn-primary">Create Schedule</button>
+            </div>
+            <div id="schedules-list" class="scroll-list compact-list mt-12"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Private Memory</h3>
+              <span id="mem-index-pill" class="pill pill-muted">Index: unknown</span>
+            </div>
+            <div class="form-stack">
+              <textarea id="mem-content" class="code-editor tiny-editor" placeholder="Store private actor memory (credentials are automatically rejected)..."></textarea>
+              <div class="toolbar">
+                <input id="mem-source" type="text" value="dashboard" placeholder="source">
+                <input id="mem-ttl" type="number" min="1" placeholder="TTL sec (opt)">
+                <label class="toggle-wrap"><input id="mem-indexable" type="checkbox"><span>Indexable</span></label>
+                <button id="mem-create-btn" class="btn btn-primary btn-sm">Add Memory</button>
+              </div>
+              <div class="toolbar">
+                <input id="mem-query" type="text" placeholder="Search memory...">
+                <select id="mem-mode" aria-label="Search Mode">
+                  <option value="lexical">Lexical</option>
+                  <option value="vector">Vector (Qdrant)</option>
+                </select>
+                <button id="mem-search-btn" class="btn btn-sm">Search</button>
+              </div>
+              <div id="mem-list" class="scroll-list compact-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head"><h3>Optimistic Session State</h3></div>
+          <div class="toolbar">
+            <input id="state-session-id" type="text" value="default-session" placeholder="session_id">
+            <button id="state-load-btn" class="btn btn-sm">Load &amp; History</button>
+            <input id="state-topic" type="text" placeholder="topic">
+            <input id="state-summary" type="text" placeholder="summary">
+            <input id="state-cursor" type="text" placeholder="cursor">
+            <button id="state-patch-btn" class="btn btn-primary btn-sm">Apply Patch</button>
+          </div>
+          <pre id="state-output" class="code-box">Load a session to inspect its current snapshot and revision history.</pre>
+        </div>
+      </section>
+
+      <!-- SECURITY & SANDBOX -->
+      <section id="tab-security" class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Security, MCP Servers &amp; Sandbox Policy</h1>
+            <p class="muted">Inspect connected MCP transports, fail-closed sandbox limits, and test sandbox requests safely (dry-run).</p>
+          </div>
+          <button id="refresh-security" class="btn">Refresh</button>
+        </div>
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head"><h3>Sandbox Status &amp; Policy</h3></div>
+            <pre id="sandbox-box" class="code-box">Connect to inspect sandbox status and policy.</pre>
+            <div class="card-head sub-head"><h3>Sandbox Policy Dry-Run Check</h3></div>
+            <div class="form-stack">
+              <input id="sb-cmd" type="text" value="/usr/bin/python3" placeholder="Command path">
+              <input id="sb-args" type="text" value="-V" placeholder="Space-separated args">
+              <div class="toolbar">
+                <input id="sb-timeout" type="number" value="5" min="1" max="30">
+                <label class="toggle-wrap"><input id="sb-net" type="checkbox"><span>Request Network</span></label>
+                <button id="sb-check-btn" class="btn btn-primary btn-sm">Evaluate Policy</button>
+              </div>
+              <pre id="sb-check-out" class="code-box"></pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Approved MCP Servers</h3></div>
+            <div id="mcp-servers-list" class="scroll-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <script src="/ui/app.js"></script>
 </body>
 </html>
