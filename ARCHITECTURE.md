@@ -19,6 +19,7 @@ The diagram shows the target boundaries. [DEVELOPMENT_STATUS.md](DEVELOPMENT_STA
 - A principal's verified membership establishes workspace scope. Apply that scope to every resource lookup, uniqueness rule, and child reference.
 - A state transition commits the resulting state, event, and dependent work together. Keep provider and tool I/O outside SQL transactions. See the [foundation ADR](docs/adr/0001-local-first-foundation.md).
 - Local mode binds to loopback and persists to SQLite on a private local filesystem. Hosted HTTP requires separately verified identity and PostgreSQL. See the [threat model](docs/security/threat-model.md).
+- Published workflow revisions carry a workspace-scoped content digest. Validation bounds the graph and rejects unknown instruction fields before persistence. See [ADR 0002](docs/adr/0002-immutable-workflow-revisions.md).
 
 ## Reference workflow
 

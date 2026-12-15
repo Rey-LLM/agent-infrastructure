@@ -86,7 +86,14 @@ def main() -> int:
                 f"postgresql+asyncpg://{user}:{password}@127.0.0.1:{port}/{database}"
             )
             result = subprocess.run(
-                [sys.executable, "-m", "pytest", "-m", "foundation and requires_services", "-q"],
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-m",
+                    "(foundation or orchestration) and requires_services",
+                    "-q",
+                ],
                 env=env,
                 timeout=90,
                 check=False,

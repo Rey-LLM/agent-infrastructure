@@ -24,8 +24,18 @@ def cli(*args: str) -> subprocess.CompletedProcess[str]:
 def get(
     port: int, path: str, headers: dict[str, str] | None = None
 ) -> tuple[int, dict[str, str], dict]:
+    return request(port, "GET", path, headers)
+
+
+def request(
+    port: int,
+    method: str,
+    path: str,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+) -> tuple[int, dict[str, str], dict]:
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as client:
-        client.request("GET", path, headers=headers or {})
+        client.request(method, path, body=body, headers=headers or {})
         response = client.getresponse()
         return response.status, dict(response.getheaders()), json.loads(response.read())
 
@@ -75,7 +85,7 @@ def test_local_lifecycle_and_http_boundary(tmp_path: Path) -> None:
     assert json.loads(init.stdout) == {
         "profile": "local",
         "status": "ready",
-        "schema": "0001_workspace",
+        "schema": "0002_workflow_revisions",
     }
     ready = cli("doctor", *options)
     assert ready.returncode == 0, ready.stderr

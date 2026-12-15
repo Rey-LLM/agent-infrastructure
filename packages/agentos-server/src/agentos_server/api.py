@@ -1,27 +1,41 @@
 """The loopback-only AgentOS HTTP composition root and v1 starter routes."""
 
+import asyncio
 import hashlib
 import hmac
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
+from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
+from agentos_server.workflow import InvalidWorkflow, compile_workflow
+from agentos_server.workflow_repository import WorkflowRepository
 
 PROBLEM_MEDIA = "application/problem+json"
 AUTH_CHALLENGE = {"WWW-Authenticate": "Bearer"}
 bearer_scheme = HTTPBearer(auto_error=False)
+WORKFLOW_BODY_LIMIT = 32 * 1024
+
+
+@dataclass(frozen=True)
+class LocalPrincipal:
+    workspace_id: str
+    actor_id: str
 
 
 def problem(
@@ -55,6 +69,35 @@ class Denial(Exception):
         self.status = status
         self.code = code
         self.title = title
+
+
+def unique_json_object(items: list[tuple[str, object]]) -> dict[str, object]:
+    mapping = dict(items)
+    if len(items) != len(mapping):
+        raise ValueError("Duplicate JSON key")
+    return mapping
+
+
+async def read_workflow(request: Request) -> WorkflowSpec:
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+        raise Denial(415, "unsupported_media_type", "Submit the workflow as application/json")
+    body = bytearray()
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > WORKFLOW_BODY_LIMIT:
+                    raise Denial(413, "body_too_large", "Workflow request exceeds 32 KiB")
+                body.extend(chunk)
+    except TimeoutError:
+        raise Denial(408, "request_timeout", "Workflow request body arrived too slowly") from None
+    except ClientDisconnect:
+        raise Denial(400, "incomplete_request", "Workflow request body was interrupted") from None
+    try:
+        json.loads(body, object_pairs_hook=unique_json_object)
+        return WorkflowSpec.model_validate_json(body)
+    except (ValueError, RecursionError):
+        raise Denial(422, "invalid_request", "Request does not match the v1 schema") from None
 
 
 def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI:
@@ -146,7 +189,7 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
     async def workspace_scope(
         request: Request,
         authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    ) -> str:
+    ) -> LocalPrincipal:
         if (
             authorization is None
             or len(request.headers.getlist("authorization")) != 1
@@ -157,7 +200,7 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
         candidate = hashlib.sha256(authorization.credentials.encode("ascii")).digest()
         if not hmac.compare_digest(token_digest, candidate):
             raise Denial(401, "unauthenticated", "A valid local bearer credential is required")
-        return LOCAL_WORKSPACE
+        return LocalPrincipal(workspace_id=LOCAL_WORKSPACE, actor_id="local-owner")
 
     @app.get(
         "/api/v1/workspaces/{workspace_id}",
@@ -172,16 +215,88 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
     async def workspace(
         request: Request,
         workspace_id: Annotated[str, Path(pattern=r"^[a-z0-9_-]{1,64}$")],
-        scope: Annotated[str, Depends(workspace_scope)],
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> WorkspaceView:
         try:
             async with engine.connect() as connection:
-                view = await WorkspaceRepository(connection, scope).get(workspace_id)
+                view = await WorkspaceRepository(connection, scope.workspace_id).get(workspace_id)
         except SQLAlchemyError:
             emit("database_unavailable", request_id=request.state.request_id)
             raise Denial(503, "not_ready", "Storage is unavailable") from None
         if view is None:
             raise Denial(404, "not_found", "Workspace not found")
+        return view
+
+    @app.post(
+        "/api/v1/workflows/{workflow_id}/revisions",
+        response_model=WorkflowRevision,
+        responses={
+            201: {"model": WorkflowRevision, "description": "Workflow revision created"},
+            401: problem_docs("A valid local bearer credential is required"),
+            408: problem_docs("Workflow request timed out"),
+            413: problem_docs("Workflow request exceeds 32 KiB"),
+            415: problem_docs("Submit the workflow as application/json"),
+            422: problem_docs("Workflow specification is invalid"),
+            503: problem_docs("Storage is unavailable"),
+        },
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": {"$ref": "#/components/schemas/WorkflowSpec"}}
+                },
+            }
+        },
+    )
+    async def publish_workflow(
+        request: Request,
+        response: Response,
+        workflow_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkflowRevision:
+        spec = await read_workflow(request)
+        try:
+            plan = compile_workflow(spec)
+        except InvalidWorkflow as exc:
+            raise Denial(422, exc.code, exc.title) from None
+        try:
+            async with engine.begin() as connection:
+                repo = WorkflowRepository(connection, scope.workspace_id)
+                created = await repo.publish(
+                    workflow_id, plan, actor_id=scope.actor_id, request_id=request.state.request_id
+                )
+        except SQLAlchemyError:
+            emit("database_unavailable", request_id=request.state.request_id)
+            raise Denial(503, "not_ready", "Storage is unavailable") from None
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = f"/api/v1/workflows/{workflow_id}/revisions/{plan.revision}"
+        return WorkflowRevision(workflow_id=workflow_id, revision=plan.revision, spec=spec)
+
+    @app.get(
+        "/api/v1/workflows/{workflow_id}/revisions/{revision}",
+        response_model=WorkflowRevision,
+        responses={
+            401: problem_docs("A valid local bearer credential is required"),
+            404: problem_docs("Workflow revision not found"),
+            422: problem_docs("Request does not match the v1 schema"),
+            503: problem_docs("Storage is unavailable"),
+        },
+    )
+    async def get_workflow(
+        request: Request,
+        workflow_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkflowRevision:
+        try:
+            async with engine.connect() as connection:
+                repo = WorkflowRepository(connection, scope.workspace_id)
+                view = await repo.get(workflow_id, revision)
+        except SQLAlchemyError:
+            emit("database_unavailable", request_id=request.state.request_id)
+            raise Denial(503, "not_ready", "Storage is unavailable") from None
+        if view is None:
+            raise Denial(404, "not_found", "Workflow revision not found")
         return view
 
     return app

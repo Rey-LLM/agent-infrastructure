@@ -29,3 +29,19 @@ The workspace response contains `id` equal to `local` and `name` equal to `Local
 Stop the server with Ctrl+C before upgrading. Run `agentos db migrate --profile local --data-dir <profile-directory>` through uv to apply the packaged head. Repeating init or migrate keeps the existing workspace and credential. The server stays closed when the schema is unready or the profile is already in use. Treat the local token and database as private files and keep the SQLite database on a local filesystem.
 
 The CLI returns 0 on success, 2 for invalid arguments or an unavailable profile selection, 5 for setup or dependency failure, and 130 for a handled interrupt. A fresh `doctor --json` returns `init_required` without creating files.
+
+## Publish the example workflow
+
+Run the following from the repository root while the local API is serving. Use the profile path printed during setup.
+
+```powershell
+$profileDir = '<profile path printed in the first terminal>'
+$headers = @{ Authorization = 'Bearer ' + (Get-Content (Join-Path $profileDir 'local.token') -Raw).Trim() }
+$revisions = 'http://127.0.0.1:8765/api/v1/workflows/release-review/revisions'
+$workflow = (Resolve-Path 'examples/release-review/workflow.json').Path
+$published = Invoke-RestMethod -Uri $revisions -Method Post -ContentType 'application/json' -InFile $workflow -Headers $headers
+Invoke-RestMethod -Uri "$revisions/$($published.revision)" -Headers $headers
+Remove-Variable headers
+```
+
+The first publication returns 201 and a Location header. Repeating the same specification returns 200 and the same revision. Editing the specification produces a new immutable revision. Invalid graphs return RFC 9457 errors with a stable code such as `cyclic_workflow` or `model_budget`. This milestone publishes and retrieves definitions. Run admission and execution are tracked in [DEVELOPMENT_STATUS.md](../DEVELOPMENT_STATUS.md).

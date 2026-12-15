@@ -11,7 +11,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, MetaData, String, Table, event, select, text
+from sqlalchemy import Column, ForeignKey, MetaData, String, Table, Text, event, select, text
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -23,6 +23,25 @@ workspaces = Table(
     metadata,
     Column("id", String(64), primary_key=True),
     Column("name", String(128), nullable=False),
+)
+workflow_revisions = Table(
+    "workflow_revisions",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("workflow_id", String(64), primary_key=True),
+    Column("revision", String(64), primary_key=True),
+    Column("canonical_spec", Text, nullable=False),
+)
+audit_records = Table(
+    "audit_records",
+    metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(32), primary_key=True),
+    Column("actor_id", String(64), nullable=False),
+    Column("action", String(64), nullable=False),
+    Column("resource_id", String(64), nullable=False),
+    Column("revision", String(64), nullable=False),
+    Column("timestamp", String(32), nullable=False),
 )
 
 SQLITE_TIMEOUT_SECONDS = 3

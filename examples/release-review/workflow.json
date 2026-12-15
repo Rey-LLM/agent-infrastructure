@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "kind": "fixture_agent",
+      "id": "operator-checklist",
+      "required_terms": ["migration", "rollback"]
+    },
+    {
+      "kind": "fixture_agent",
+      "id": "user-checklist",
+      "required_terms": ["compatibility", "known issues"]
+    },
+    {
+      "kind": "join",
+      "id": "review",
+      "depends_on": ["operator-checklist", "user-checklist"]
+    }
+  ],
+  "output": "review",
+  "max_model_calls": 2
+}
