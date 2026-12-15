@@ -76,3 +76,12 @@ class WorkflowRevision(BaseModel):
     workflow_id: ResourceId
     revision: RevisionId
     spec: WorkflowSpec
+
+
+class WorkflowSummary(BaseModel):
+    workflow_id: ResourceId
+    revision: RevisionId
+    node_count: int
+    output: ResourceId
+    max_model_calls: int
+    max_tool_calls: int

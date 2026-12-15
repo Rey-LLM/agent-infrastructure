@@ -328,6 +328,7 @@ workflow_schedules = Table(
     Column("revision", String(64), nullable=False),
     Column("actor_id", String(64), nullable=False),
     Column("interval_seconds", Integer, nullable=False),
+    Column("cron_expr", String(64)),
     Column("status", String(16), nullable=False),
     Column("run_count", Integer, nullable=False),
     Column("max_runs", Integer),
@@ -337,6 +338,9 @@ workflow_schedules = Table(
     UniqueConstraint("workspace_id", "name", name="uq_schedule_name"),
     Index("ix_schedules_due", "status", "next_run_at"),
 )
+Index("ix_runs_workspace_created", runs.c.workspace_id, runs.c.created_at)
+Index("ix_approvals_run", approvals.c.workspace_id, approvals.c.run_id)
+Index("ix_tool_ops_run", tool_operations.c.workspace_id, tool_operations.c.run_id)
 
 SQLITE_TIMEOUT_SECONDS = 3
 
@@ -390,6 +394,9 @@ def postgres_engine(url: str | URL) -> AsyncEngine:
         url,
         hide_parameters=True,
         pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=10,
+        pool_recycle=1800,
         connect_args={"timeout": 5, "command_timeout": 10},
     )
 

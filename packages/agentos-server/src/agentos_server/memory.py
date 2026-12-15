@@ -148,7 +148,20 @@ class MemoryStore:
         ranked.sort(key=lambda pair: -pair[0])
         return [item_view(row) for score, row in ranked if score][: query.limit]
 
+    async def list_items(self, limit: int = 100) -> list[MemoryItem]:
+        rows = (
+            await self.db.execute(
+                select(items)
+                .where(await self.live())
+                .order_by(items.c.updated_at.desc(), items.c.id)
+                .limit(max(1, min(limit, 512)))
+            )
+        ).mappings()
+        return [item_view(row) for row in rows]
+
     async def recheck(self, hits: list[tuple[str, int]], limit: int) -> list[MemoryItem]:
+        if not hits:
+            return []
         rows = (
             await self.db.execute(
                 select(items).where(
@@ -198,6 +211,25 @@ class MemoryStore:
             if row
             else None
         )
+
+    async def history(self, session_id: str, limit: int = 50) -> list[StateRevision]:
+        rows = (
+            await self.db.execute(
+                select(states)
+                .where(self.session(session_id))
+                .order_by(states.c.revision.desc())
+                .limit(max(1, min(limit, 200)))
+            )
+        ).all()
+        return [
+            StateRevision(
+                session_id=session_id,
+                revision=row.revision,
+                event_id=row.event_id,
+                fields=row.fields,
+            )
+            for row in rows
+        ]
 
     async def apply(self, session_id: str, patch: StatePatch) -> StateRevision:
         await self.serialize()

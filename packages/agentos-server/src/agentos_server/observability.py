@@ -190,32 +190,20 @@ async def collect_metrics(db: AsyncConnection, workspace_id: str) -> WorkspaceMe
     runs_by_status = {str(status): int(count) for status, count in run_rows}
     runs_total = sum(runs_by_status.values())
 
-    attempt_total = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(attempts)
-            .where(attempts.c.workspace_id == workspace_id)
+    attempt_row = (
+        await db.execute(
+            select(
+                func.count(attempts.c.fence),
+                func.count().filter(attempts.c.status.in_(("failed", "expired"))),
+                func.avg(attempts.c.finished_at - attempts.c.started_at).filter(
+                    attempts.c.finished_at.is_not(None)
+                ),
+            ).where(attempts.c.workspace_id == workspace_id)
         )
-        or 0
-    )
-    attempt_failed = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(attempts)
-            .where(
-                attempts.c.workspace_id == workspace_id,
-                attempts.c.status.in_(("failed", "expired")),
-            )
-        )
-        or 0
-    )
-    avg_dur_row = await db.scalar(
-        select(func.avg(attempts.c.finished_at - attempts.c.started_at)).where(
-            attempts.c.workspace_id == workspace_id,
-            attempts.c.finished_at.is_not(None),
-        )
-    )
-    avg_step_duration_ms = round(float(avg_dur_row), 2) if avg_dur_row is not None else None
+    ).one()
+    attempt_total = int(attempt_row[0] or 0)
+    attempt_failed = int(attempt_row[1] or 0)
+    avg_step_duration_ms = round(float(attempt_row[2]), 2) if attempt_row[2] is not None else None
 
     tool_rows = (
         await db.execute(
@@ -253,40 +241,25 @@ async def collect_metrics(db: AsyncConnection, workspace_id: str) -> WorkspaceMe
         or 0
     )
 
-    model_count = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(model_attempts)
-            .where(model_attempts.c.workspace_id == workspace_id)
+    unit = 1_000_000_000
+    model_row = (
+        await db.execute(
+            select(
+                func.count(model_attempts.c.id),
+                func.coalesce(func.sum(model_attempts.c.charged_tokens), 0),
+                func.sum(model_attempts.c.charged_nanos // unit),
+                func.sum(model_attempts.c.charged_nanos % unit),
+                func.count(model_attempts.c.charged_nanos),
+            ).where(model_attempts.c.workspace_id == workspace_id)
         )
-        or 0
+    ).one()
+    model_count = int(model_row[0] or 0)
+    model_tokens = int(model_row[1] or 0)
+    model_nanos: int | None = (
+        int(model_row[2] or 0) * unit + int(model_row[3] or 0)
+        if int(model_row[4] or 0) == model_count
+        else None
     )
-    model_tokens = int(
-        await db.scalar(
-            select(func.coalesce(func.sum(model_attempts.c.charged_tokens), 0)).where(
-                model_attempts.c.workspace_id == workspace_id
-            )
-        )
-        or 0
-    )
-    unpriced = await db.scalar(
-        select(model_attempts.c.id)
-        .where(
-            model_attempts.c.workspace_id == workspace_id,
-            model_attempts.c.charged_nanos.is_(None),
-        )
-        .limit(1)
-    )
-    model_nanos: int | None = None
-    if unpriced is None:
-        model_nanos = int(
-            await db.scalar(
-                select(func.coalesce(func.sum(model_attempts.c.charged_nanos), 0)).where(
-                    model_attempts.c.workspace_id == workspace_id
-                )
-            )
-            or 0
-        )
 
     return WorkspaceMetrics(
         workspace_id=workspace_id,

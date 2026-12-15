@@ -2,13 +2,14 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from agentos.models import StrictInput
 from agentos.runs import Finding, FixtureResult
 from agentos.workflows import ResourceId, RevisionId
 
 ScheduleStatus = Literal["active", "paused", "completed", "cancelled"]
+CronExpr = Annotated[str, Field(min_length=9, max_length=64, pattern=r"^[0-9*/,\- ]+$")]
 
 
 class CheckpointView(StrictInput):
@@ -28,6 +29,8 @@ class ReplayDiff(StrictInput):
     recorded_findings: list[Finding]
     replayed_findings: list[Finding]
     matched: bool
+    recorded_status: str | None = None
+    replayed_status: str | None = None
 
 
 class ReplayResult(StrictInput):
@@ -46,9 +49,16 @@ class ScheduleCreate(StrictInput):
     name: ResourceId
     workflow_id: ResourceId
     revision: RevisionId
-    interval_seconds: Annotated[int, Field(ge=1, le=2_592_000)]
+    interval_seconds: Annotated[int, Field(ge=1, le=2_592_000)] | None = None
+    cron: CronExpr | None = None
     max_runs: Annotated[int, Field(ge=1, le=10_000)] | None = None
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def _validate_cadence(self) -> "ScheduleCreate":
+        if (self.interval_seconds is None) == (self.cron is None):
+            raise ValueError("Specify exactly one of interval_seconds or cron")
+        return self
 
 
 class ScheduleView(StrictInput):
@@ -57,7 +67,8 @@ class ScheduleView(StrictInput):
     name: ResourceId
     workflow_id: ResourceId
     revision: RevisionId
-    interval_seconds: int
+    interval_seconds: int | None = None
+    cron: str | None = None
     status: ScheduleStatus
     run_count: int
     max_runs: int | None

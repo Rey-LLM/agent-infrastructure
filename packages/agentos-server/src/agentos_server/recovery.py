@@ -1,9 +1,9 @@
-"""Durable step checkpoints, deterministic offline run replay, and recurring schedules."""
+"""Durable step checkpoints, deterministic offline run replay, and recurring/cron schedules."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -37,6 +37,93 @@ class RecoveryError(ValueError):
         self.code = code
         self.title = title
         self.status = status
+
+
+def _parse_cron_field(
+    field: str, minimum: int, maximum: int, *, dow: bool = False
+) -> frozenset[int]:
+    values: set[int] = set()
+    for part in field.split(","):
+        if not part:
+            raise RecoveryError("invalid_cron", "Empty cron list item", 422)
+        base, sep, step_raw = part.partition("/")
+        step = 1
+        if sep:
+            if not step_raw.isdigit() or int(step_raw) <= 0:
+                raise RecoveryError("invalid_cron", "Invalid cron step value", 422)
+            step = int(step_raw)
+        if base == "*":
+            lo, hi = minimum, maximum
+        elif "-" in base:
+            lo_s, _, hi_s = base.partition("-")
+            if not (lo_s.isdigit() and hi_s.isdigit()):
+                raise RecoveryError("invalid_cron", "Invalid cron range", 422)
+            lo, hi = int(lo_s), int(hi_s)
+        elif base.isdigit():
+            lo = int(base)
+            hi = maximum if sep else lo
+        else:
+            raise RecoveryError("invalid_cron", "Invalid cron token", 422)
+        upper_bound = 7 if dow else maximum
+        if lo < minimum or hi > upper_bound or lo > hi:
+            raise RecoveryError("invalid_cron", "Cron field out of range", 422)
+        for val in range(lo, hi + 1, step):
+            values.add(0 if (dow and val == 7) else val)
+    if not values:
+        raise RecoveryError("invalid_cron", "Cron field matched no values", 422)
+    return frozenset(values)
+
+
+def parse_cron(
+    expr: str,
+) -> tuple[frozenset[int], frozenset[int], frozenset[int], frozenset[int], frozenset[int]]:
+    parts = expr.strip().split()
+    if len(parts) != 5:
+        raise RecoveryError("invalid_cron", "Cron expression must have exactly 5 fields", 422)
+    return (
+        _parse_cron_field(parts[0], 0, 59),
+        _parse_cron_field(parts[1], 0, 23),
+        _parse_cron_field(parts[2], 1, 31),
+        _parse_cron_field(parts[3], 1, 12),
+        _parse_cron_field(parts[4], 0, 6, dow=True),
+    )
+
+
+def next_cron_ms(expr: str, after_ms: int) -> int:
+    """Compute the next UTC epoch millisecond strictly after after_ms matching a 5-field cron."""
+    minutes, hours, doms, months, dows = parse_cron(expr)
+    start = datetime.fromtimestamp(after_ms / 1000, tz=UTC).replace(second=0, microsecond=0)
+    cursor = start + timedelta(minutes=1)
+    limit = cursor + timedelta(days=366 * 4)
+    while cursor <= limit:
+        if cursor.month not in months:
+            if cursor.month == 12:
+                cursor = cursor.replace(year=cursor.year + 1, month=1, day=1, hour=0, minute=0)
+            else:
+                cursor = cursor.replace(month=cursor.month + 1, day=1, hour=0, minute=0)
+            continue
+        # Python weekday(): Monday=0..Sunday=6; cron dow: Sunday=0, Monday=1..Saturday=6
+        cron_dow = (cursor.weekday() + 1) % 7
+        if cursor.day not in doms or cron_dow not in dows:
+            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0)
+            continue
+        if cursor.hour not in hours:
+            cursor = (cursor + timedelta(hours=1)).replace(minute=0)
+            continue
+        if cursor.minute not in minutes:
+            cursor = cursor + timedelta(minutes=1)
+            continue
+        return int(cursor.timestamp() * 1000)
+    raise RecoveryError(
+        "invalid_cron", "Cron expression does not match any date within 4 years", 422
+    )
+
+
+def _compute_next_run(interval_seconds: int | None, cron: str | None, now: int) -> int:
+    if cron is not None:
+        return next_cron_ms(cron, now)
+    assert interval_seconds is not None and interval_seconds > 0
+    return now + interval_seconds * 1000
 
 
 class _ReplayApprovals:
@@ -154,7 +241,6 @@ class CheckpointRepository:
         if not created:
             return new_run
 
-        # Restore succeeded upstream nodes from checkpoint and mark immediately ready children.
         now = await now_ms(self._db)
         key = RunKey(self._workspace, new_run.id)
         restored_states: dict[str, str] = {}
@@ -243,8 +329,20 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
             or (node.when == "any_missing" and not missing)
             or (node.when == "all_present" and missing)
         )
+        rec_row = recorded_by_id.get(node_id)
+        rec_status = str(rec_row.status) if rec_row is not None else None
         if skip:
             statuses[node_id] = "skipped"
+            diffs.append(
+                ReplayDiff(
+                    node_id=node_id,
+                    recorded_findings=[],
+                    replayed_findings=[],
+                    matched=rec_status == "skipped",
+                    recorded_status=rec_status,
+                    replayed_status="skipped",
+                )
+            )
             continue
 
         tool_out: ToolOutput | None = None
@@ -263,7 +361,6 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
             )
             outputs[node_id] = replayed
             statuses[node_id] = "succeeded"
-            rec_row = recorded_by_id.get(node_id)
             rec_findings = (
                 FixtureResult.model_validate(rec_row.result).findings
                 if rec_row is not None and rec_row.result is not None
@@ -274,11 +371,23 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
                     node_id=node_id,
                     recorded_findings=rec_findings,
                     replayed_findings=replayed.findings,
-                    matched=rec_findings == replayed.findings,
+                    matched=(rec_findings == replayed.findings and rec_status == "succeeded"),
+                    recorded_status=rec_status,
+                    replayed_status="succeeded",
                 )
             )
         except StepFailure as exc:
             statuses[node_id] = "failed"
+            diffs.append(
+                ReplayDiff(
+                    node_id=node_id,
+                    recorded_findings=[],
+                    replayed_findings=[],
+                    matched=rec_status == "failed",
+                    recorded_status=rec_status,
+                    replayed_status="failed",
+                )
+            )
             children = [n for n in pinned.spec.nodes if node_id in n.depends_on]
             if children and all(isinstance(c, Join) and c.policy == "collect" for c in children):
                 outputs[node_id] = FixtureResult(
@@ -311,6 +420,8 @@ class ScheduleRepository:
 
     @staticmethod
     def _to_view(row: dict[str, Any]) -> ScheduleView:
+        cron_val = row.get("cron_expr")
+        interval_raw = int(row["interval_seconds"])
         return ScheduleView.model_validate(
             {
                 "id": str(row["id"]),
@@ -318,7 +429,8 @@ class ScheduleRepository:
                 "name": str(row["name"]),
                 "workflow_id": str(row["workflow_id"]),
                 "revision": str(row["revision"]),
-                "interval_seconds": int(row["interval_seconds"]),
+                "interval_seconds": None if cron_val else interval_raw,
+                "cron": str(cron_val) if cron_val is not None else None,
                 "status": row["status"],
                 "run_count": int(row["run_count"]),
                 "max_runs": row["max_runs"],
@@ -335,6 +447,7 @@ class ScheduleRepository:
         if pinned is None:
             raise RecoveryError("workflow_not_found", "Workflow revision not found", 404)
         now = await now_ms(self._db)
+        next_at = _compute_next_run(request.interval_seconds, request.cron, now)
         schedule_id = uuid4().hex
         status: ScheduleStatus = "active" if request.enabled else "paused"
         try:
@@ -346,11 +459,12 @@ class ScheduleRepository:
                     workflow_id=request.workflow_id,
                     revision=request.revision,
                     actor_id=actor_id,
-                    interval_seconds=request.interval_seconds,
+                    interval_seconds=request.interval_seconds or 0,
+                    cron_expr=request.cron,
                     status=status,
                     run_count=0,
                     max_runs=request.max_runs,
-                    next_run_at=now + request.interval_seconds * 1000,
+                    next_run_at=next_at,
                     last_run_id=None,
                     created_at=now,
                 )
@@ -395,7 +509,7 @@ class ScheduleRepository:
         now = await now_ms(self._db)
         values: dict[str, Any] = {"status": target}
         if target == "active":
-            values["next_run_at"] = now + current.interval_seconds * 1000
+            values["next_run_at"] = _compute_next_run(current.interval_seconds, current.cron, now)
         await self._db.execute(
             workflow_schedules.update()
             .where(
@@ -407,6 +521,31 @@ class ScheduleRepository:
         updated = await self.get(schedule_id)
         assert updated is not None
         return updated
+
+    async def trigger_now(self, schedule_id: str, actor_id: str) -> RunView:
+        current = await self.get(schedule_id)
+        if current is None:
+            raise RecoveryError("not_found", "Schedule not found", 404)
+        if current.status in {"completed", "cancelled"}:
+            raise RecoveryError("schedule_terminal", "Schedule is already terminal", 409)
+        next_count = current.run_count + 1
+        key = f"sched-manual-{schedule_id[:12]}-{next_count}"
+        run_view, _ = await RunRepository(self._db, self._workspace).admit(
+            RunRequest(workflow_id=current.workflow_id, revision=current.revision),
+            actor_id,
+            key,
+        )
+        done = current.max_runs is not None and next_count >= current.max_runs
+        next_status: ScheduleStatus = "completed" if done else current.status
+        await self._db.execute(
+            workflow_schedules.update()
+            .where(
+                workflow_schedules.c.workspace_id == self._workspace,
+                workflow_schedules.c.id == schedule_id,
+            )
+            .values(run_count=next_count, status=next_status, last_run_id=run_view.id)
+        )
+        return run_view
 
 
 async def tick_schedules(db: AsyncConnection) -> list[str]:
@@ -442,6 +581,12 @@ async def tick_schedules(db: AsyncConnection) -> list[str]:
         max_runs = row["max_runs"]
         done = max_runs is not None and next_count >= int(max_runs)
         next_status: ScheduleStatus = "completed" if done else "active"
+        cron_val = row.get("cron_expr")
+        next_at = _compute_next_run(
+            None if cron_val else int(row["interval_seconds"]),
+            str(cron_val) if cron_val is not None else None,
+            now,
+        )
         await db.execute(
             workflow_schedules.update()
             .where(
@@ -452,7 +597,7 @@ async def tick_schedules(db: AsyncConnection) -> list[str]:
                 run_count=next_count,
                 status=next_status,
                 last_run_id=run_view.id,
-                next_run_at=now + int(row["interval_seconds"]) * 1000,
+                next_run_at=next_at,
             )
         )
         dispatched.append(run_view.id)
@@ -473,4 +618,3 @@ async def schedule_loop(engine: AsyncEngine, stop: asyncio.Event) -> None:
             await asyncio.wait_for(stop.wait(), timeout=delay)
         except TimeoutError:
             pass
-    _ = datetime.now(UTC)

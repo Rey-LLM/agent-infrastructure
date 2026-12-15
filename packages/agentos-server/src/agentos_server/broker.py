@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal
 
 from agentos.tools import (
+    McpServerSummary,
     McpToolManifest,
     PluginManifest,
     ToolInput,
@@ -88,12 +89,26 @@ class ToolRegistry:
         self.handlers: dict[str, Handler] = dict.fromkeys(NATIVE, read_bundled_notes)
         self.enabled = enabled
         self.manifests = NATIVE.copy()
+        self._mcp_servers: dict[str, McpServerSummary] = {}
         if enable_artifacts:
             self.enable_artifacts()
 
     def enable_artifacts(self) -> None:
         self.manifests["publish_report"] = PUBLISH_REPORT
         self.handlers["publish_report"] = read_bundled_notes
+
+    def register_mcp_server(self, summary: McpServerSummary) -> None:
+        self._mcp_servers[summary.name] = summary
+
+    def mcp_servers(self) -> list[McpServerSummary]:
+        return [
+            item.model_copy(
+                update={
+                    "enabled": self.enabled and any(t.name in self.handlers for t in item.tools)
+                }
+            )
+            for item in self._mcp_servers.values()
+        ]
 
     def register(self, plugin: PluginManifest, handler: Handler) -> None:
         if plugin.name in self.manifests:

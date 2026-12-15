@@ -275,7 +275,27 @@ async def test_streamable_http_mcp_server_and_client_loop(
             assert init.capabilities.tools is not None
             tools = await session.list_tools()
             names = {tool.name for tool in tools.tools}
-            assert names == {"read_notes", "list_tools", "search_memory"}
+            assert {
+                "read_notes",
+                "list_tools",
+                "search_memory",
+                "list_workflows",
+                "list_runs",
+                "get_run",
+                "list_approvals",
+                "get_metrics",
+            }.issubset(names)
+            resources = await session.list_resources()
+            res_uris = {str(r.uri) for r in resources.resources}
+            assert "agentos://workspace/metrics" in res_uris
+            metrics_res = await session.read_resource(resources.resources[0].uri)
+            assert metrics_res.contents
+            prompts = await session.list_prompts()
+            assert any(p.name == "release_review_checklist" for p in prompts.prompts)
+            prompt_res = await session.get_prompt(
+                "release_review_checklist", {"release_name": "v0.1.0"}
+            )
+            assert "v0.1.0" in prompt_res.messages[0].content.text
             notes_result = await session.call_tool("read_notes", {})
             assert not notes_result.isError
             assert "migration" in notes_result.content[0].text.casefold()
@@ -371,6 +391,8 @@ async def test_cli_stdio_mcp_server(tmp_path: Path) -> None:
             init = await session.initialize()
             assert init.capabilities.tools is not None
             listed = await session.list_tools()
-            assert {t.name for t in listed.tools} == {"read_notes", "list_tools", "search_memory"}
+            assert {"read_notes", "list_tools", "search_memory", "get_metrics"}.issubset(
+                {t.name for t in listed.tools}
+            )
             res = await session.call_tool("read_notes", {})
             assert not res.isError and "migration" in res.content[0].text.casefold()

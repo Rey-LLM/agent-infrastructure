@@ -46,8 +46,14 @@ from agentos.security import (
     ArtifactView,
     SandboxStatus,
 )
-from agentos.tools import ToolManifest, ToolOperation
-from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
+from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
+from agentos.workflows import (
+    ResourceId,
+    RevisionId,
+    WorkflowRevision,
+    WorkflowSpec,
+    WorkflowSummary,
+)
 from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -460,6 +466,16 @@ def create_app(
         response.headers["Location"] = f"/api/v1/workflows/{workflow_id}/revisions/{plan.revision}"
         return WorkflowRevision(workflow_id=workflow_id, revision=plan.revision, spec=spec)
 
+    @app.get("/api/v1/workflows", response_model=list[WorkflowSummary])
+    async def list_workflows(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[WorkflowSummary]:
+        async with engine.connect() as connection:
+            return await WorkflowRepository(connection, scope.workspace_id).list_revisions(
+                limit=limit
+            )
+
     @app.get(
         "/api/v1/workflows/{workflow_id}/revisions/{revision}",
         response_model=WorkflowRevision,
@@ -590,6 +606,12 @@ def create_app(
         scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
     ) -> list[ToolManifest]:
         return registry.catalog()
+
+    @app.get("/api/v1/mcp/servers", response_model=list[McpServerSummary])
+    async def list_mcp_servers(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[McpServerSummary]:
+        return registry.mcp_servers()
 
     @app.get("/api/v1/runs/{run_id}/tools", responses=run_errors)
     async def operations(
@@ -898,6 +920,19 @@ def create_app(
                 schedule_id, "cancelled"
             )
 
+    @app.post("/api/v1/schedules/{schedule_id}/trigger", status_code=202, response_model=RunView)
+    async def trigger_schedule(
+        schedule_id: RunId,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> RunView:
+        async with engine.begin() as db:
+            view = await ScheduleRepository(db, scope.workspace_id).trigger_now(
+                schedule_id, scope.actor_id
+            )
+        response.headers["Location"] = f"/api/v1/runs/{view.id}"
+        return view
+
     def expected_revision(request: Request) -> int:
         values = request.headers.getlist("if-match")
         if len(values) != 1 or not re.fullmatch(r'"[1-9][0-9]{0,8}"', values[0]):
@@ -911,6 +946,14 @@ def create_app(
                 "content": {"application/json": {"schema": model.model_json_schema()}},
             }
         }
+
+    @app.get("/api/v1/memory", response_model=list[MemoryItem])
+    async def list_memory(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=512)] = 100,
+    ) -> list[MemoryItem]:
+        async with engine.connect() as db:
+            return await MemoryStore(db, scope.workspace_id, scope.actor_id).list_items(limit=limit)
 
     @app.post("/api/v1/memory", status_code=201, openapi_extra=body_docs(MemoryWrite))
     async def create_memory(
@@ -1002,6 +1045,17 @@ def create_app(
         if current is None:
             raise Missing
         return current
+
+    @app.get("/api/v1/state/{session_id}/history", response_model=list[StateRevision])
+    async def state_history(
+        session_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[StateRevision]:
+        async with engine.connect() as db:
+            return await MemoryStore(db, scope.workspace_id, scope.actor_id).history(
+                session_id, limit=limit
+            )
 
     @app.patch("/api/v1/state/{session_id}", openapi_extra=body_docs(StatePatch))
     async def patch_state(

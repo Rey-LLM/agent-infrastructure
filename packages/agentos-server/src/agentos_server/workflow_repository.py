@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from agentos.workflows import WorkflowRevision, WorkflowSpec
+from agentos.workflows import WorkflowRevision, WorkflowSpec, WorkflowSummary
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -61,3 +61,31 @@ class WorkflowRepository:
             revision=revision,
             spec=WorkflowSpec.model_validate_json(canonical),
         )
+
+    async def list_revisions(self, limit: int = 100) -> list[WorkflowSummary]:
+        rows = (
+            await self._connection.execute(
+                select(
+                    workflow_revisions.c.workflow_id,
+                    workflow_revisions.c.revision,
+                    workflow_revisions.c.canonical_spec,
+                )
+                .where(workflow_revisions.c.workspace_id == self._workspace_id)
+                .order_by(workflow_revisions.c.workflow_id, workflow_revisions.c.revision)
+                .limit(max(1, min(limit, 200)))
+            )
+        ).all()
+        summaries: list[WorkflowSummary] = []
+        for wf_id, rev, raw in rows:
+            spec = WorkflowSpec.model_validate_json(raw)
+            summaries.append(
+                WorkflowSummary(
+                    workflow_id=str(wf_id),
+                    revision=str(rev),
+                    node_count=len(spec.nodes),
+                    output=spec.output,
+                    max_model_calls=spec.max_model_calls,
+                    max_tool_calls=spec.max_tool_calls,
+                )
+            )
+        return summaries

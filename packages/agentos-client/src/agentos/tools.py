@@ -33,6 +33,13 @@ class McpToolManifest(StrictInput):
     schema_sha256: RevisionId
 
 
+class McpServerSummary(StrictInput):
+    name: ResourceId
+    transport: Literal["stdio", "streamable_http"]
+    enabled: bool
+    tools: list[McpToolManifest]
+
+
 class ToolManifest(StrictInput):
     name: ResourceId
     version: int

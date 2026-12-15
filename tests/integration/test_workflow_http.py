@@ -50,7 +50,7 @@ def test_upgrade_retains_existing_profile(tmp_path: Path) -> None:
     with closing(sqlite3.connect(profile.database)) as db:
         assert db.execute("SELECT name FROM workspaces").fetchall() == [("Existing",)]
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0010_checkpoints_schedules",
+            "0011_schedule_cron_and_indexes",
         )
 
 

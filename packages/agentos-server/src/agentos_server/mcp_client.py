@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -11,8 +12,9 @@ from typing import Annotated, Any, Literal, TextIO
 from urllib.parse import urlsplit
 
 import httpx
+import jsonschema  # type: ignore[import-untyped]
 from agentos.models import StrictInput
-from agentos.tools import McpToolManifest, ToolInput, ToolOutput
+from agentos.tools import McpServerSummary, McpToolManifest, ToolInput, ToolOutput
 from agentos.workflows import McpToolName, ResourceId, RevisionId
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -177,10 +179,13 @@ async def _open_session(server: McpServerConfig) -> AsyncIterator[ClientSession]
             yield session
 
 
-async def _discover_schemas(session: ClientSession) -> dict[str, str]:
+async def _discover_schemas(session: ClientSession) -> dict[str, tuple[str, dict[str, Any]]]:
     listed = await session.list_tools()
     return {
-        tool.name: mcp_schema_digest(tool.name, tool.description, tool.inputSchema)
+        tool.name: (
+            mcp_schema_digest(tool.name, tool.description, tool.inputSchema),
+            dict(tool.inputSchema),
+        )
         for tool in listed.tools
     }
 
@@ -189,8 +194,12 @@ def _extract_notes(result: types.CallToolResult) -> ToolOutput:
     if result.isError:
         raise ValueError("MCP tool returned an error")
     parts: list[str] = []
+    total_len = 0
     for block in result.content:
         if isinstance(block, types.TextContent):
+            total_len += len(block.text)
+            if total_len > 4096:
+                raise ValueError("MCP tool output exceeds 4096 character limit")
             parts.append(block.text)
     if not parts:
         raise ValueError("MCP tool returned no text content")
@@ -206,17 +215,24 @@ def _iter_leaves(exc: BaseException) -> list[BaseException]:
     return [exc]
 
 
-def _make_handler(server: McpServerConfig, approval: McpToolApproval) -> Any:
+def _make_handler(
+    server: McpServerConfig,
+    approval: McpToolApproval,
+    semaphore: asyncio.Semaphore,
+) -> Any:
     async def invoke(arguments: ToolInput, operation_id: str) -> ToolOutput:
+        payload = arguments.model_dump(mode="json")
         try:
-            async with _open_session(server) as session:
+            async with semaphore, _open_session(server) as session:
                 schemas = await _discover_schemas(session)
-                live_digest = schemas.get(approval.remote_tool)
-                if live_digest != approval.schema_sha256:
+                entry = schemas.get(approval.remote_tool)
+                if entry is None or entry[0] != approval.schema_sha256:
                     raise ToolSchemaDriftError("MCP tool schema changed or disappeared")
-                result = await session.call_tool(
-                    approval.remote_tool, arguments.model_dump(mode="json")
-                )
+                try:
+                    jsonschema.validate(instance=payload, schema=entry[1])
+                except jsonschema.ValidationError as exc:
+                    raise ValueError("Arguments do not satisfy pinned MCP input schema") from exc
+                result = await session.call_tool(approval.remote_tool, payload)
                 return _extract_notes(result)
         except Exception as exc:
             leaves = _iter_leaves(exc)
@@ -243,6 +259,8 @@ def _make_handler(server: McpServerConfig, approval: McpToolApproval) -> Any:
 async def activate_mcp(config: McpConfig, registry: ToolRegistry) -> list[McpToolManifest]:
     """Connect, negotiate MCP lifecycle, verify pinned schemas, and register approved tools."""
     pending: list[tuple[McpToolManifest, Any]] = []
+    summaries: list[McpServerSummary] = []
+    semaphore = asyncio.Semaphore(4)
     try:
         for server in sorted(config.servers, key=lambda item: item.name):
             for approval in server.tools:
@@ -250,9 +268,10 @@ async def activate_mcp(config: McpConfig, registry: ToolRegistry) -> list[McpToo
                     raise ValueError("Duplicate tool name")
             async with _open_session(server) as session:
                 schemas = await _discover_schemas(session)
+            server_tools: list[McpToolManifest] = []
             for approval in sorted(server.tools, key=lambda item: item.name):
-                live = schemas.get(approval.remote_tool)
-                if live != approval.schema_sha256:
+                entry = schemas.get(approval.remote_tool)
+                if entry is None or entry[0] != approval.schema_sha256:
                     raise ValueError("MCP tool missing or schema digest mismatch")
                 meta = McpToolManifest(
                     name=approval.name,
@@ -261,7 +280,16 @@ async def activate_mcp(config: McpConfig, registry: ToolRegistry) -> list[McpToo
                     remote_tool=approval.remote_tool,
                     schema_sha256=approval.schema_sha256,
                 )
-                pending.append((meta, _make_handler(server, approval)))
+                pending.append((meta, _make_handler(server, approval, semaphore)))
+                server_tools.append(meta)
+            summaries.append(
+                McpServerSummary(
+                    name=server.name,
+                    transport=server.transport,
+                    enabled=True,
+                    tools=server_tools,
+                )
+            )
     except Exception:
         raise LocalProfileError(
             "Check the private mcp.json file, server availability, and pinned tool schemas."
@@ -269,4 +297,6 @@ async def activate_mcp(config: McpConfig, registry: ToolRegistry) -> list[McpToo
 
     for meta, handler in pending:
         registry.register_mcp(meta, handler)
+    for summary in summaries:
+        registry.register_mcp_server(summary)
     return [meta for meta, _ in pending]
