@@ -1,12 +1,12 @@
 [project]
 name = "agentos-server"
-version = "0.1.0a1"
+version = "0.1.0rc1"
 description = "AgentOS local-first API and portable storage"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "agentos-client==0.1.0a1",
+    "agentos-client==0.1.0rc1",
     "aiohttp>=3.13.4,<4",
     "aiosqlite>=0.22,<1",
     "alembic>=1.18,<2",

@@ -1,6 +1,6 @@
 [project]
 name = "agentos-client"
-version = "0.1.0a1"
+version = "0.1.0rc1"
 description = "AgentOS client contracts and command-line interface"
 requires-python = ">=3.12"
 license = "Apache-2.0"

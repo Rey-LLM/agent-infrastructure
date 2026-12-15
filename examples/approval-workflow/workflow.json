@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "max_model_calls": 3,
+  "max_tool_calls": 1,
+  "output": "publisher",
+  "nodes": [
+    {
+      "kind": "fixture_agent",
+      "id": "operator-checklist",
+      "required_terms": ["migration", "rollback"]
+    },
+    {
+      "kind": "fixture_agent",
+      "id": "user-checklist",
+      "required_terms": ["compatibility", "known issues"]
+    },
+    {
+      "kind": "join",
+      "id": "review",
+      "depends_on": ["operator-checklist", "user-checklist"],
+      "policy": "fail_fast"
+    },
+    {
+      "kind": "approval",
+      "id": "publish-gate",
+      "depends_on": ["review"],
+      "mode": "durable",
+      "action": "publish_report",
+      "ttl_seconds": 3600
+    },
+    {
+      "kind": "fixture_agent",
+      "id": "publisher",
+      "depends_on": ["publish-gate"],
+      "tools": ["publish_report"],
+      "required_terms": ["migration"]
+    }
+  ]
+}

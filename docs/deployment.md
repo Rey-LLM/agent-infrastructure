@@ -20,14 +20,23 @@ docker compose up -d
 
 ## Hosted JWT identity and RBAC
 
+Start the hosted server against PostgreSQL with explicit JWT identity configuration:
+
+```console
+export AGENTOS_DATABASE_URL="postgresql+asyncpg://agentos:<password>@postgres:5432/agentos"
+export AGENTOS_AUTH_JWT_SECRET="<strong-jwt-signing-secret>"
+agentos serve --profile hosted --hosted-config /etc/agentos/hosted-auth.json --host 0.0.0.0 --port 8765
+```
+
 Hosted deployments verify signed JWTs (`HS256` or `RS256`) via `HostedIdentityConfig` and `JwtAuthenticator`:
 
 - Required claims: `iss`, `aud`, `exp`, `sub`, `workspace_id`, `role`.
 - Roles:
   - `viewer`: read-only endpoints (`GET`).
   - `operator`: read, workflow/run/schedule writes, and durable approval decisions.
-  - `admin`: full workspace administration.
+  - `admin`: full workspace administration (including `/api/v1/memory/rebuild`).
 - Workspace scope is derived exclusively from verified token claims; requests targeting another workspace return `404`.
+- Running `agentos serve --profile hosted` without `--hosted-config` fails closed (exit code 2).
 
 ## Backup and restore runbook
 

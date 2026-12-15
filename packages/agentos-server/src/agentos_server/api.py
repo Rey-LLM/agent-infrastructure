@@ -1137,7 +1137,7 @@ def create_app(
             query = MemoryQuery(query=data.memory_query, mode=data.memory_mode, limit=3)
             context = await retrieve(engine, scope.workspace_id, scope.actor_id, query, index)
             selected = [{"source": item.source, "content": item.content} for item in context.items]
-            envelope, signals = frame_untrusted_memory(data.prompt, selected)
+            envelope, signals = frame_untrusted_memory(data.prompt, selected, always_frame=False)
             if signals:
                 async with engine.begin() as db:
                     ts = await now_ms(db)

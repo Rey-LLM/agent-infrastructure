@@ -15,6 +15,6 @@
 | Implemented | Phase 9 zero-server-dependency Python SDK (`AgentOSClient`, `AsyncAgentOSClient`) and expanded remote CLI subcommands in `agentos-client`. |
 | Implemented | Phase 10 opt-in local Web Dashboard and interactive SVG visual DAG workflow editor (`--enable-ui`) with strict CSP and zero external CDN assets. |
 | Implemented | Phase 11 hosted JWT identity/RBAC verification, atomic `agentos db backup`/`restore` with SHA-256 verification, and hardened container deployment (`Dockerfile`, `docker-compose.yml`). |
-| Implemented | Phase 12 full end-to-end reference journey (durable approval, denial, artifact publication, restart inspection, offline replay), isolated wheel smoke verification, and release documentation. |
+| Implemented | Phase 12 full end-to-end reference journey (durable approval, denial, artifact publication, restart inspection, offline replay), isolated `0.1.0rc1` wheel smoke verification, security/cron/MCP/UI/SDK hardening, 37-test PostgreSQL 17 + Qdrant verification, runnable examples, and [RELEASE_READINESS.md](RELEASE_READINESS.md). |
 | Gated | Live provider checks and billing evidence, remote unauthenticated MCP, untrusted plugins, provisioned Linux sandbox host execution, and non-Windows host compatibility require dedicated operating checks. |
 | Deferred beyond initial release | Managed SaaS, distributed consensus, a public plugin marketplace, cross-region active-active operation, arbitrary shell tools, and live migration of runs between storage profiles. |
