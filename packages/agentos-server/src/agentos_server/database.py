@@ -13,6 +13,7 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Column,
     ForeignKey,
     ForeignKeyConstraint,
@@ -88,11 +89,50 @@ run_events = Table(
     Column("workspace_id", String(64), primary_key=True),
     Column("run_id", String(32), primary_key=True),
     Column("run_seq", Integer, primary_key=True),
+    Column("node_id", String(64)),
+    Column("fence", Integer),
     Column("event_id", String(32), nullable=False),
     Column("type", String(32), nullable=False),
     Column("timestamp", String(32), nullable=False),
     Column("correlation_id", String(32), nullable=False),
     ForeignKeyConstraint(["workspace_id", "run_id"], ["runs.workspace_id", "runs.id"]),
+)
+
+jobs = Table(
+    "node_jobs",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("run_id", String(32), primary_key=True),
+    Column("node_id", String(64), primary_key=True),
+    Column("position", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("owner", String(64)),
+    Column("fence", Integer, nullable=False),
+    Column("available_at", BigInteger, nullable=False),
+    Column("deadline", BigInteger, nullable=False),
+    Column("result", JSON),
+    Column("error_code", String(64)),
+    ForeignKeyConstraint(["workspace_id", "run_id"], ["runs.workspace_id", "runs.id"]),
+)
+Index("ix_node_due", jobs.c.status, jobs.c.available_at)
+attempts = Table(
+    "node_attempts",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("run_id", String(32), primary_key=True),
+    Column("node_id", String(64), primary_key=True),
+    Column("fence", Integer, primary_key=True),
+    Column("owner", String(64), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("model_calls", Integer, nullable=False, server_default="0"),
+    Column("tool_calls", Integer, nullable=False, server_default="0"),
+    Column("started_at", BigInteger, nullable=False),
+    Column("finished_at", BigInteger),
+    Column("error_code", String(64)),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id", "node_id"],
+        ["node_jobs.workspace_id", "node_jobs.run_id", "node_jobs.node_id"],
+    ),
 )
 
 SQLITE_TIMEOUT_SECONDS = 3
@@ -137,7 +177,7 @@ def sqlite_engine(path: Path) -> AsyncEngine:
 
     @event.listens_for(engine.sync_engine, "begin")
     def begin(connection: Connection) -> None:
-        connection.exec_driver_sql("BEGIN")
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
     return engine
 

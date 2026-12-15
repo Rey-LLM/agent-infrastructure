@@ -23,14 +23,19 @@ class WorkflowPlan:
 
 
 def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
-    dependencies = {
-        node.id: node.depends_on if isinstance(node, Join) else () for node in spec.nodes
-    }
+    dependencies = {node.id: node.depends_on for node in spec.nodes}
     if len(dependencies) != len(spec.nodes):
         raise InvalidWorkflow("duplicate_node", "Workflow node IDs must be unique")
     if spec.output not in dependencies:
         raise InvalidWorkflow("unknown_output", "Workflow output must name a declared node")
-    for parents in dependencies.values():
+    for node in spec.nodes:
+        parents = node.depends_on
+        if isinstance(node, Join) and len(parents) < 2:
+            raise InvalidWorkflow("invalid_join", "A join requires at least two parents")
+        if not isinstance(node, (Join, FixtureAgent)) and len(parents) != 1:
+            raise InvalidWorkflow("invalid_input", "This node requires one input")
+        if node.when != "always" and not parents:
+            raise InvalidWorkflow("invalid_predicate", "A predicate requires an input")
         if len(set(parents)) != len(parents):
             raise InvalidWorkflow("duplicate_dependency", "Join dependencies must be unique")
         if any(parent not in dependencies for parent in parents):
@@ -49,11 +54,17 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
     if len(needed) != len(dependencies):
         raise InvalidWorkflow("unused_node", "Every node must contribute to the workflow output")
     calls = sum(isinstance(node, FixtureAgent) for node in spec.nodes)
+    tools = sum(len(node.tools) for node in spec.nodes if isinstance(node, FixtureAgent))
+    if tools > spec.max_tool_calls:
+        raise InvalidWorkflow("tool_budget", "Workflow exceeds its declared tool call limit")
     if calls > spec.max_model_calls:
         raise InvalidWorkflow("model_budget", "Workflow exceeds its declared model call limit")
 
     canonical = json.dumps(
-        spec.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        spec.model_dump(mode="json", exclude_defaults=True),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
     )
     digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
     return WorkflowPlan(digest, canonical, order)

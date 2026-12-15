@@ -50,7 +50,7 @@ def test_upgrade_retains_existing_profile(tmp_path: Path) -> None:
     with closing(sqlite3.connect(profile.database)) as db:
         assert db.execute("SELECT name FROM workspaces").fetchall() == [("Existing",)]
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0003_fixture_runs",
+            "0004_node_jobs",
         )
 
 
@@ -100,6 +100,19 @@ def test_publish_and_reload_workflow(tmp_path: Path) -> None:
         retained, location = responses[1][2], responses[1][1]["location"]
         assert [item[0] for item in responses] == [200, 201]
         assert responses[0][2] == retained
+        yaml_auth = auth | {"Content-Type": "application/yaml"}
+        yaml_spec = b"""schema_version: 1
+output: test
+max_model_calls: 1
+nodes:
+  - kind: fixture_agent
+    id: test
+    required_terms: [rollback]
+"""
+        assert request(port, "POST", REVISIONS, yaml_auth, yaml_spec + b"output: test\n")[0] == 422
+        assert request(port, "POST", REVISIONS, yaml_auth, b"test: &a [*a]")[0] == 422
+        validate = REVISIONS.replace("/revisions", "/validate")
+        assert request(port, "POST", validate, yaml_auth, yaml_spec)[0] == 200
         assert get(port, location)[0] == 401
         assert get(port, location, auth)[2] == retained
 

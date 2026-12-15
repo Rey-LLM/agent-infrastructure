@@ -14,7 +14,9 @@ from agentos_server.database import (
     storage,
     workspaces,
 )
-from agentos_server.run_repository import RunRepository, process_fixture
+from agentos_server.fixture import ChecklistModel, evaluate
+from agentos_server.run_repository import RunRepository
+from agentos_server.scheduler import claim, finish
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 from sqlalchemy import select, text
@@ -121,14 +123,20 @@ async def test_postgres_workers_cannot_complete_same_fixture(postgres_url: URL) 
             run, admitted = await RunRepository(connection, owner).admit(submission, "owner", "run")
             assert admitted
         async with engine.begin() as first:
-            assert await process_fixture(first)
+            lease = await claim(first, "worker1")
+            assert lease is not None
             async with engine.begin() as second:
-                assert not await process_fixture(second)
+                assert not await claim(second, "worker2")
+        result = await evaluate(lease.node, lease.inputs, ChecklistModel(), 0)
+        async with engine.begin() as db:
+            assert await finish(db, lease, result)
         async with engine.connect() as connection:
             repo = RunRepository(connection, owner)
             view = await repo.get(run.id)
             assert view is not None and view.status == "succeeded"
             assert [event.type for event in await repo.events(run.id)] == [
                 "run.queued",
+                "step.claimed",
+                "step.succeeded",
                 "run.succeeded",
             ]

@@ -45,7 +45,7 @@ Invoke-RestMethod "$base/api/v1/runs/$runId/events" -Headers $headers
 Remove-Variable headers
 ```
 
-For direct API use, submit `workflow_id` and `revision` as JSON to `POST /api/v1/runs` with an `Idempotency-Key` header. A new request returns 202 and a Location header. Reuse the key with an equivalent submission to retrieve that run. A different submission with the same key returns 409. A queued run can be cancelled through `POST /api/v1/runs/{run_id}/cancel`. A succeeded or failed run returns 409 for cancellation.
+For direct API use, submit `workflow_id` and `revision` as JSON to `POST /api/v1/runs` with an `Idempotency-Key` header. A new request returns 202 and a Location header. Reuse the key with an equivalent submission to retrieve that run. A different submission with the same key returns 409. An active run can be cancelled through `POST /api/v1/runs/{run_id}/cancel`. A succeeded or failed run returns 409 for cancellation.
 
 ## Publish the example workflow
 
@@ -62,3 +62,11 @@ Remove-Variable headers
 ```
 
 The first publication returns 201 and a Location header. Repeating the same specification returns 200 and the same revision. Editing the specification produces a new immutable revision. Invalid graphs return RFC 9457 errors with a stable code such as `cyclic_workflow` or `model_budget`.
+
+## Inspect node progress
+
+Use the same bearer credential for `GET /api/v1/runs/{run_id}/steps`. It returns the ordered nodes with their results, errors, attempt numbers and epoch-millisecond timestamps. The events route includes step claims, retries, expirations and outcomes in commit order. The run can be `queued` or `running` before reaching a terminal state.
+
+Validate a workflow without publishing by posting JSON or `application/yaml` to `/api/v1/workflows/{workflow_id}/validate`. The revision endpoint accepts the same formats. YAML aliases and explicit tags are disabled. Existing v1 workflow digests are stable when new fields have their defaults.
+
+Nodes can use `depends_on` and an optional `when` of `always`, `all_present` or `any_missing`. A `transform` filters its input by `select` of `present` or `missing`. A `fan_out` bounds the number of findings passed to its dependents with `max_items`. Joins accept a `policy` of `fail_fast` or `collect`. A fixture agent can request `tools: ["read_notes"]` when the workflow sets a sufficient `max_tool_calls`. Approval nodes fail closed. See [job semantics](adr/0004-node-leases.md) for the transition rules and limits.

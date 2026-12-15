@@ -9,23 +9,43 @@ RevisionId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Term = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
 
 
-class FixtureAgent(BaseModel):
+class Step(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    id: ResourceId
+    depends_on: Annotated[tuple[ResourceId, ...], Field(max_length=8)] = ()
+    when: Literal["always", "all_present", "any_missing"] = "always"
+
+
+class FixtureAgent(Step):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     kind: Literal["fixture_agent"]
-    id: ResourceId
+    tools: Annotated[tuple[Literal["read_notes"], ...], Field(max_length=1)] = ()
     required_terms: Annotated[tuple[Term, ...], Field(min_length=1, max_length=8)]
 
 
-class Join(BaseModel):
+class Join(Step):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     kind: Literal["join"]
-    id: ResourceId
-    depends_on: Annotated[tuple[ResourceId, ...], Field(min_length=2, max_length=8)]
+    policy: Literal["fail_fast", "collect"] = "fail_fast"
 
 
-Node = Annotated[FixtureAgent | Join, Field(discriminator="kind")]
+class Transform(Step):
+    kind: Literal["transform"]
+    select: Literal["missing", "present"]
+
+
+class FanOut(Step):
+    kind: Literal["fan_out"]
+    max_items: Annotated[int, Field(ge=1, le=64)]
+
+
+class Approval(Step):
+    kind: Literal["approval"]
+
+
+Node = Annotated[FixtureAgent | Join | Transform | FanOut | Approval, Field(discriminator="kind")]
 
 
 class WorkflowSpec(BaseModel):
@@ -34,6 +54,9 @@ class WorkflowSpec(BaseModel):
     schema_version: Annotated[int, Field(ge=1, le=1)]
     nodes: Annotated[tuple[Node, ...], Field(min_length=1, max_length=16)]
     output: ResourceId
+    max_tool_calls: Annotated[int, Field(ge=0, le=8)] = 0
+    timeout_seconds: Annotated[int, Field(ge=1, le=3600)] = 300
+    max_attempts: Annotated[int, Field(ge=1, le=5)] = 3
     max_model_calls: Annotated[int, Field(ge=1, le=8)]
 
 

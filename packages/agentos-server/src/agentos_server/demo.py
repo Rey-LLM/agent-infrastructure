@@ -41,7 +41,7 @@ def _exchange(port: int, token: bytes) -> tuple[RunView, list[RunEvent]]:
             send("POST", "/api/v1/runs", submission.model_dump_json())
         )
         deadline = time.monotonic() + 5
-        while view.status == "queued" and time.monotonic() < deadline:
+        while view.status in {"queued", "running"} and time.monotonic() < deadline:
             time.sleep(0.05)
             view = RunView.model_validate_json(send("GET", f"/api/v1/runs/{view.id}"))
         if view.status != "succeeded" or view.result is None:

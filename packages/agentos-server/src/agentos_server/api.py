@@ -12,13 +12,16 @@ from typing import Annotated
 from uuid import uuid4
 
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
-from agentos.runs import RunEvent, RunRequest, RunView
+from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+from ruamel.yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
@@ -28,6 +31,7 @@ from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
 from agentos_server.run_repository import RunRejected, RunRepository
+from agentos_server.scheduler import RunKey
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 
@@ -87,7 +91,9 @@ def unique_json_object(items: list[tuple[str, object]]) -> dict[str, object]:
 
 async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Body:
     types = request.headers.getlist("content-type")
-    if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+    media = types[0].split(";", 1)[0].strip().lower() if len(types) == 1 else ""
+    yaml_input = media == "application/yaml" and model is WorkflowSpec
+    if media != "application/json" and not yaml_input:
         raise Denial(415, "unsupported_media_type", "Submit requests as application/json")
     body = bytearray()
     try:
@@ -101,9 +107,23 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
     except ClientDisconnect:
         raise Denial(400, "incomplete_request", "Request body was interrupted") from None
     try:
+        if yaml_input:
+            source = body.decode("utf-8")
+            parser = YAML(typ="safe", pure=True)
+            depth = 0
+            for event in parser.parse(source):
+                if isinstance(event, AliasEvent) or getattr(event, "tag", None):
+                    raise ValueError("YAML aliases and tags are disabled")
+                if isinstance(event, CollectionStartEvent):
+                    depth += 1
+                    if depth > 12:
+                        raise ValueError("Workflow too deeply nested")
+                if isinstance(event, CollectionEndEvent):
+                    depth -= 1
+            return model.model_validate_json(json.dumps(parser.load(source), allow_nan=False))
         json.loads(body, object_pairs_hook=unique_json_object)
         return model.model_validate_json(body)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, TypeError, YAMLError):
         raise Denial(422, "invalid_request", "Request does not match the v1 schema") from None
 
 
@@ -256,6 +276,32 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
         return view
 
     @app.post(
+        "/api/v1/workflows/{workflow_id}/validate",
+        response_model=WorkflowRevision,
+        responses={422: problem_docs("Invalid workflow")},
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": {"$ref": "#/components/schemas/WorkflowSpec"}},
+                    "application/yaml": {"schema": {"type": "string"}},
+                },
+            }
+        },
+    )
+    async def validate_workflow(
+        request: Request,
+        workflow_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkflowRevision:
+        spec = await read_json(request, WorkflowSpec)
+        try:
+            plan = compile_workflow(spec)
+        except InvalidWorkflow as exc:
+            raise Denial(422, exc.code, exc.title) from None
+        return WorkflowRevision(workflow_id=workflow_id, revision=plan.revision, spec=spec)
+
+    @app.post(
         "/api/v1/workflows/{workflow_id}/revisions",
         response_model=WorkflowRevision,
         responses={
@@ -271,7 +317,8 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
             "requestBody": {
                 "required": True,
                 "content": {
-                    "application/json": {"schema": {"$ref": "#/components/schemas/WorkflowSpec"}}
+                    "application/json": {"schema": {"$ref": "#/components/schemas/WorkflowSpec"}},
+                    "application/yaml": {"schema": {"type": "string"}},
                 },
             }
         },
@@ -407,5 +454,14 @@ def create_app(profile: LocalProfile, port: int, token_digest: bytes) -> FastAPI
         if view is None:
             raise Denial(404, "not_found", "Run not found")
         return view
+
+    @app.get("/api/v1/runs/{run_id}/steps", response_model=list[StepView], responses=run_errors)
+    async def inspect_steps(
+        run_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> list[StepView]:
+        async with engine.connect() as connection:
+            if await RunRepository(connection, scope.workspace_id).get(run_id) is None:
+                raise Denial(404, "not_found", "Run not found")
+            return await RunKey(scope.workspace_id, run_id).inspect(connection)
 
     return app

@@ -8,7 +8,8 @@ import pytest
 from agentos.runs import RunRequest
 from agentos.workflows import WorkflowSpec
 from agentos_server.database import sqlite_engine, storage
-from agentos_server.run_repository import RunRepository, process_fixture
+from agentos_server.run_repository import RunRepository
+from agentos_server.scheduler import claim
 from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 from test_local_foundation import cli, get, request, server
@@ -44,6 +45,8 @@ def test_offline_demo_and_run_history(tmp_path: Path, monkeypatch: pytest.Monkey
     assert first["run"]["result"] == second["run"]["result"]
     assert first["run"]["result"] == {
         "model_calls": 2,
+        "tool_calls": 0,
+        "failures": {},
         "cost_usd": "0",
         "findings": [
             {"agent_id": "operator-checklist", "term": "migration", "present": True},
@@ -52,8 +55,12 @@ def test_offline_demo_and_run_history(tmp_path: Path, monkeypatch: pytest.Monkey
             {"agent_id": "user-checklist", "term": "known issues", "present": False},
         ],
     }
-    assert [event["type"] for event in first["events"]] == ["run.queued", "run.succeeded"]
-    assert [event["run_seq"] for event in first["events"]] == [1, 2]
+    assert [event["type"] for event in first["events"]] == [
+        "run.queued",
+        *(["step.claimed", "step.succeeded"] * 3),
+        "run.succeeded",
+    ]
+    assert [event["run_seq"] for event in first["events"]] == list(range(1, 9))
 
     token = (profile / "local.token").read_text(encoding="ascii").strip()
     auth = {"Authorization": f"Bearer {token}"}
@@ -62,6 +69,10 @@ def test_offline_demo_and_run_history(tmp_path: Path, monkeypatch: pytest.Monkey
         path = f"/api/v1/runs/{run_id}"
         assert get(port, path)[0] == 401
         assert get(port, path, auth)[2] == first["run"]
+        steps = get(port, path + "/steps", auth)[2]
+        assert len(steps) == 3 and all(
+            step["attempts"][0]["status"] == "succeeded" for step in steps
+        )
         assert get(port, f"{path}/events", auth)[2] == first["events"]
         assert request(port, "POST", f"{path}/cancel", auth)[0] == 409
 
@@ -95,7 +106,7 @@ def test_worker_retries_rolled_back_fixture_and_skips_cancelled_run(tmp_path: Pa
                 await queue.cancel(cancelled.id)
             async with engine.connect() as connection:
                 transaction = await connection.begin()
-                assert await process_fixture(connection)
+                assert await claim(connection, "rollback")
                 await transaction.rollback()
         return queued.id, cancelled.id
 
@@ -105,11 +116,18 @@ def test_worker_retries_rolled_back_fixture_and_skips_cancelled_run(tmp_path: Pa
     with server(profile, tmp_path / "resume.log") as port:
         path = f"/api/v1/runs/{queued_id}"
         until = time.monotonic() + 5
-        while time.monotonic() < until and get(port, path, auth)[2]["status"] == "queued":
+        while time.monotonic() < until and get(port, path, auth)[2]["status"] in {
+            "queued",
+            "running",
+        }:
             time.sleep(0.03)
         assert get(port, path, auth)[2]["status"] == "succeeded"
         events = get(port, f"{path}/events", auth)[2]
-        assert [event["type"] for event in events] == ["run.queued", "run.succeeded"]
+        assert [event["type"] for event in events] == [
+            "run.queued",
+            *(["step.claimed", "step.succeeded"] * 3),
+            "run.succeeded",
+        ]
         stopped = f"/api/v1/runs/{cancelled_id}"
         assert get(port, stopped, auth)[2]["status"] == "cancelled"
         assert request(port, "POST", f"{stopped}/cancel", auth)[2]["status"] == "cancelled"

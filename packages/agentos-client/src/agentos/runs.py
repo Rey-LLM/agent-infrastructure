@@ -6,8 +6,19 @@ from pydantic import BaseModel, ConfigDict
 
 from agentos.workflows import ResourceId, RevisionId
 
-RunStatus = Literal["queued", "succeeded", "failed", "cancelled"]
-RunEventType = Literal["run.queued", "run.succeeded", "run.failed", "run.cancelled"]
+RunStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+RunEventType = Literal[
+    "run.queued",
+    "run.succeeded",
+    "run.failed",
+    "run.cancelled",
+    "step.claimed",
+    "step.expired",
+    "step.succeeded",
+    "step.failed",
+    "step.retry",
+    "step.skipped",
+]
 
 
 class RunRequest(BaseModel):
@@ -26,6 +37,8 @@ class Finding(BaseModel):
 class FixtureResult(BaseModel):
     findings: list[Finding]
     model_calls: int
+    failures: dict[str, str] = {}
+    tool_calls: int = 0
     cost_usd: Literal["0"] = "0"
 
 
@@ -39,6 +52,8 @@ class RunView(BaseModel):
 
 
 class RunEvent(BaseModel):
+    node_id: str | None = None
+    fence: int | None = None
     event_id: str
     schema_version: Literal[1] = 1
     type: RunEventType
@@ -47,3 +62,21 @@ class RunEvent(BaseModel):
     run_seq: int
     timestamp: str
     correlation_id: str
+
+
+class AttemptView(BaseModel):
+    fence: int
+    status: str
+    model_calls: int
+    tool_calls: int
+    started_at: int
+    finished_at: int | None
+    error_code: str | None
+
+
+class StepView(BaseModel):
+    node_id: ResourceId
+    status: str
+    attempts: list[AttemptView] = []
+    error_code: str | None
+    result: FixtureResult | None

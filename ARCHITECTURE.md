@@ -20,7 +20,7 @@ The diagram shows the target boundaries. [DEVELOPMENT_STATUS.md](DEVELOPMENT_STA
 - A state transition commits the resulting state, event, and dependent work together. Keep provider and tool I/O outside SQL transactions. See the [foundation ADR](docs/adr/0001-local-first-foundation.md).
 - Local mode binds to loopback and persists to SQLite on a private local filesystem. Hosted HTTP requires separately verified identity and PostgreSQL. See the [threat model](docs/security/threat-model.md).
 - Published workflow revisions carry a workspace-scoped content digest. Validation bounds the graph and rejects unknown instruction fields before persistence. See [ADR 0002](docs/adr/0002-immutable-workflow-revisions.md).
-- The fixture executor processes one pure DAG in a short SQL transaction after asynchronous run admission. The queued event commits with admission. The result and terminal event commit together. See [ADR 0003](docs/adr/0003-transactional-fixture-execution.md).
+- Each node has a durable job and an append-only sequence of attempts. Claims, budget reservations, successor scheduling and terminal writes are serialized per run. See [ADR 0004](docs/adr/0004-node-leases.md).
 
 ## Reference workflow
 
