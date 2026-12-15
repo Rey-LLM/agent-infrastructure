@@ -18,7 +18,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentos_server.api import create_app
-from agentos_server.auth import HostedIdentityConfig
+from agentos_server.auth import RESOURCE_PATTERN, AuthError, HostedIdentityConfig, JwtAuthenticator
 from agentos_server.backup import backup_profile_database, restore_profile_database
 from agentos_server.broker import ToolRegistry
 from agentos_server.database import (
@@ -55,9 +55,11 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     _profile_options(commands.add_parser("init", help="Initialize and migrate a local profile"))
     _profile_options(commands.add_parser("doctor", help="Check local credentials and storage"))
     _profile_options(commands.add_parser("demo", help="Run the packaged offline fixture"))
-    db = commands.add_parser("db", help="Manage the local database")
+    db = commands.add_parser("db", help="Manage database migrations and SQLite backups")
     db_commands = db.add_subparsers(dest="db_command", required=True)
-    _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
+    upgrade = db_commands.add_parser("migrate", help="Upgrade to the packaged schema head")
+    _profile_options(upgrade)
+    upgrade.add_argument("--workspace-id", help="Provision this workspace if absent (hosted only)")
     backup_cmd = db_commands.add_parser("backup", help="Create a verified SQLite backup")
     _profile_options(backup_cmd)
     backup_cmd.add_argument("--output", type=Path, required=True, help="Backup file destination")
@@ -111,8 +113,29 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     mcp_serve = commands.add_parser("mcp-serve", help="Run a local stdio MCP server")
     _profile_options(mcp_serve, output=False)
     args = parser.parse_args(argv)
-    if args.profile == "hosted" and (args.command != "serve" or args.hosted_config is None):
-        parser.error("Hosted profile requires hosted identity and deployment verification.")
+    if args.command == "db" and args.db_command == "migrate":
+        if args.profile == "hosted" and (
+            args.data_dir is not None or not RESOURCE_PATTERN.fullmatch(args.workspace_id or "")
+        ):
+            parser.error("Hosted migration requires a valid --workspace-id and no --data-dir.")
+        if args.profile == "local" and args.workspace_id is not None:
+            parser.error("--workspace-id is for hosted migration only.")
+    elif args.profile == "hosted":
+        if args.command != "serve" or args.hosted_config is None:
+            parser.error("Hosted profile requires hosted identity and deployment verification.")
+        if not args.port:
+            parser.error("Hosted mode requires a fixed port matching the allowed Host header.")
+        if (
+            args.enable_ui
+            or args.enable_mcp
+            or args.enable_mcp_server
+            or args.enable_plugins
+            or args.enable_gateway
+            or args.data_dir is not None
+        ):
+            parser.error("Local profile options cannot be used with hosted mode.")
+    elif args.command == "serve" and args.hosted_config is not None:
+        parser.error("--hosted-config requires --profile hosted.")
     if (
         args.command == "serve"
         and args.profile == "local"
@@ -292,13 +315,37 @@ def _demo(profile: LocalProfile, json_output: bool) -> int:
     return 0
 
 
-def _serve_hosted(args: argparse.Namespace) -> int:
+def _hosted_dsn() -> str:
     dsn = os.environ.get("AGENTOS_DATABASE_URL", "")
     if not dsn.startswith("postgresql+asyncpg://"):
         raise LocalProfileError(
             "Hosted mode requires AGENTOS_DATABASE_URL set to a postgresql+asyncpg:// DSN."
         )
-    hosted_cfg = HostedIdentityConfig.model_validate_json(Path(args.hosted_config).read_bytes())
+    return dsn
+
+
+async def _migrate_hosted(args: argparse.Namespace) -> int:
+    async with storage(postgres_engine(_hosted_dsn())) as engine:
+        await migrate(engine, hosted_workspace=args.workspace_id)
+    result = {
+        "profile": "hosted",
+        "status": "ready",
+        "schema": schema_head(),
+        "workspace_id": args.workspace_id,
+    }
+    print(json.dumps(result) if args.json else f"Hosted workspace ready at schema {schema_head()}.")
+    return 0
+
+
+def _serve_hosted(args: argparse.Namespace) -> int:
+    dsn = _hosted_dsn()
+    try:
+        hosted_cfg = HostedIdentityConfig.model_validate_json(Path(args.hosted_config).read_bytes())
+        JwtAuthenticator(hosted_cfg).check_configuration()
+    except (OSError, ValueError, AuthError):
+        raise LocalProfileError(
+            "Check hosted identity configuration and verification key."
+        ) from None
 
     async def verify_pg() -> bool:
         async with storage(postgres_engine(dsn)) as eng, eng.connect() as conn:
@@ -335,14 +382,26 @@ def _serve_hosted(args: argparse.Namespace) -> int:
     )
     emit("server_starting", port=args.port)
     server.run()
+    if not server.started:
+        raise LocalProfileError("The hosted API failed to start.")
     return 0
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> int:
     args = _parse(argv, prog)
     try:
-        if args.profile == "hosted" and args.command == "serve":
-            return _serve_hosted(args)
+        if args.profile == "hosted":
+            try:
+                if args.command == "db":
+                    return asyncio.run(_migrate_hosted(args))
+                return _serve_hosted(args)
+            except LocalProfileError:
+                raise
+            except Exception:
+                # Driver and URL parser errors can contain credentials.
+                raise LocalProfileError(
+                    "Hosted startup failed. Check PostgreSQL connectivity, permissions and schema."
+                ) from None
         verify_sqlite_version()
         profile = LocalProfile.resolve(args.data_dir)
         if args.command == "doctor":

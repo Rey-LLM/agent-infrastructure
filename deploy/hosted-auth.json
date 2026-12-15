@@ -1,0 +1,7 @@
+{
+  "issuer": "https://issuer.example.invalid",
+  "audience": "agentos-api",
+  "algorithm": "HS256",
+  "secret_env": "AGENTOS_AUTH_JWT_SECRET",
+  "allowed_hosts": ["127.0.0.1:8765"]
+}

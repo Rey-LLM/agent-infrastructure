@@ -74,7 +74,13 @@ from starlette.types import Receive, Scope, Send
 
 from agentos_server.auth import AuthError, HostedIdentityConfig, JwtAuthenticator, require_role
 from agentos_server.broker import ToolRegistry, inspect_tools
-from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
+from agentos_server.database import (
+    WorkspaceRepository,
+    local_storage_ready,
+    schema_ready,
+    sqlite_engine,
+    storage,
+)
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
 from agentos_server.guards import contains_secret, frame_untrusted_memory
@@ -361,8 +367,14 @@ def create_app(
     async def ready(request: Request) -> Readiness | JSONResponse:
         try:
             async with engine.connect() as connection:
-                if await local_storage_ready(connection):
+                if jwt_auth is not None:
+                    jwt_auth.check_configuration()
+                    if await schema_ready(connection):
+                        return Readiness()
+                elif await local_storage_ready(connection):
                     return Readiness()
+        except AuthError:
+            return problem(request, 503, "not_ready", "Hosted authentication is unavailable")
         except SQLAlchemyError:
             emit("database_unavailable", request_id=request.state.request_id)
         return problem(request, 503, "not_ready", "Storage is unavailable or requires migration")
@@ -375,6 +387,10 @@ def create_app(
             raise Denial(401, "unauthenticated", "A valid local bearer credential is required")
         if jwt_auth is not None:
             principal = jwt_auth.verify(authorization.credentials)
+            async with engine.connect() as db:
+                repository = WorkspaceRepository(db, principal.workspace_id)
+                if await repository.get(principal.workspace_id) is None:
+                    raise Denial(404, "not_found", "Workspace not found")
             if request.method not in {"GET", "HEAD", "OPTIONS"}:
                 action: Literal["admin", "approve", "write"]
                 if request.url.path == "/api/v1/memory/rebuild":

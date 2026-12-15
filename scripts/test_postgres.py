@@ -91,9 +91,8 @@ def main() -> int:
                     "-m",
                     "pytest",
                     "-m",
-                    "(foundation or orchestration or providers or memory_state or mcp_tools "
-                    "or security_approval or evaluation_observability or recovery_replay) "
-                    "and requires_services",
+                    "requires_services and not requires_live_provider "
+                    "and not requires_sandbox and not benchmark",
                     "-q",
                 ],
                 env=env,

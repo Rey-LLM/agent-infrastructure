@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import time
 from contextlib import closing
@@ -21,6 +22,9 @@ from agentos_server.auth import (
     authorize,
 )
 from agentos_server.profile import LocalProfile
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from ruamel.yaml import YAML
 from test_local_foundation import cli
 
 pytestmark = pytest.mark.foundation
@@ -198,3 +202,70 @@ def test_container_deployment_files_are_hardened() -> None:
     assert "no-new-privileges:true" in compose
     assert "AGENTOS_DB_PASSWORD:?" in compose
     assert "AGENTOS_AUTH_JWT_SECRET:?" in compose
+
+    resources = YAML(typ="safe").load(compose)["services"]
+    server = resources["agentos"]
+    assert server["command"][:3] == ["serve", "--profile", "hosted"]
+    assert "--hosted-config" in server["command"]
+    assert server["ports"] == ["127.0.0.1:8765:8765"]
+    assert server["read_only"]
+    assert resources["migrate"]["command"][:4] == ["db", "migrate", "--profile", "hosted"]
+    assert "AGENTOS_AUTH_JWT_SECRET" not in resources["migrate"]["environment"]
+    assert "ports" not in resources["postgres"]
+    assert "/health/ready" in dockerfile
+    HostedIdentityConfig.model_validate_json((ROOT / "deploy/hosted-auth.json").read_bytes())
+
+
+def test_hosted_cli_fails_closed_and_redacts_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = secrets.token_hex(32)
+    monkeypatch.setenv("AGENTOS_DATABASE_URL", "postgresql+asyncpg://localhost:" + private)
+    command = ("db", "migrate", "--profile", "hosted")
+    assert cli(*command).returncode == 2
+    assert cli(*command, "--workspace-id", "../outside").returncode == 2
+    failure = cli(*command, "--workspace-id", "team-a")
+    assert failure.returncode == 5
+    assert private not in failure.stderr + failure.stdout
+    identity = tmp_path / "auth.json"
+    identity.write_text(json.dumps({"unknown": private}))
+    serve = ("serve", "--profile", "hosted", "--hosted-config", str(identity))
+    failure = cli(*serve)
+    assert failure.returncode == 5 and "verification key" in failure.stderr
+    assert private not in failure.stderr + failure.stdout
+    assert cli(*serve, "--enable-ui").returncode == 2
+    identity.write_bytes((ROOT / "deploy/hosted-auth.json").read_bytes())
+    monkeypatch.setenv("AGENTOS_AUTH_JWT_SECRET", "short")
+    assert "verification key" in cli(*serve).stderr
+
+
+def test_rsa_verification_uses_public_key_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = HostedIdentityConfig(
+        issuer="issuer", audience="api", algorithm="RS256", secret_env="AGENTOS_AUTH_RSA_TEST"
+    )
+    auth = JwtAuthenticator(cfg)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    monkeypatch.setenv(cfg.secret_env, public.decode())
+    auth.check_configuration()
+    token = jwt.encode(
+        {
+            "iss": "issuer",
+            "aud": "api",
+            "sub": "alice",
+            "workspace_id": "ops",
+            "role": "viewer",
+            "exp": int(time.time()) + 60,
+        },
+        key,
+        algorithm="RS256",
+    )
+    assert auth.verify(token) == VerifiedPrincipal("ops", "alice", "viewer")
+    private = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    monkeypatch.setenv(cfg.secret_env, private.decode())
+    with pytest.raises(AuthError):
+        auth.check_configuration()

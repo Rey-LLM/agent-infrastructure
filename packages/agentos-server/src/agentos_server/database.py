@@ -29,6 +29,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -422,9 +423,23 @@ def _run_upgrade(connection: Connection) -> None:
     command.upgrade(_migration_config(connection), "head")
 
 
-async def migrate(engine: AsyncEngine, *, create_local_workspace: bool = False) -> None:
+async def migrate(
+    engine: AsyncEngine,
+    *,
+    create_local_workspace: bool = False,
+    hosted_workspace: str | None = None,
+) -> None:
     async with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Concurrent migration processes must not race Alembic version changes.
+            await connection.execute(text("SELECT pg_advisory_xact_lock(1527451889, 1)"))
         await connection.run_sync(_run_upgrade)
+        if hosted_workspace is not None:
+            await connection.execute(
+                pg_insert(workspaces)
+                .values(id=hosted_workspace, name=hosted_workspace)
+                .on_conflict_do_nothing(index_elements=[workspaces.c.id])
+            )
         if create_local_workspace:
             stmt = select(workspaces.c.id).where(workspaces.c.id == LOCAL_WORKSPACE)
             if (await connection.execute(stmt)).scalar_one_or_none() is None:

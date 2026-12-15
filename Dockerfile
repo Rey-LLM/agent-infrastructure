@@ -31,7 +31,7 @@ WORKDIR /home/agentos
 EXPOSE 8765
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health/live', timeout=2)"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health/ready', timeout=2)"
 
 ENTRYPOINT ["agentos"]
-CMD ["serve", "--profile", "local", "--data-dir", "/var/lib/agentos", "--port", "8765"]
+CMD ["--help"]

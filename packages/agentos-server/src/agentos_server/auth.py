@@ -64,9 +64,20 @@ class JwtAuthenticator:
 
     def _verification_key(self) -> str:
         key = os.environ.get(self._config.secret_env)
-        if not key:
+        if (
+            not key
+            or (self._config.algorithm == "HS256" and len(key.encode()) < 32)
+            or (self._config.algorithm == "RS256" and "PRIVATE KEY" in key)
+        ):
             raise AuthError(503, "auth_unconfigured", "Hosted identity key is unavailable")
         return key
+
+    def check_configuration(self) -> None:
+        key = self._verification_key()
+        try:
+            jwt.get_algorithm_by_name(self._config.algorithm).prepare_key(key)
+        except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+            raise AuthError(503, "auth_unconfigured", "Invalid verification key") from None
 
     def verify(self, token: str) -> VerifiedPrincipal:
         if not token or not token.isascii() or len(token) > 4096:

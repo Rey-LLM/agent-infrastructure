@@ -1,42 +1,39 @@
-# Deployment and Operations Guide
+# Deployment and operations
 
-AgentOS defaults to a private loopback local profile with SQLite. For shared or hosted deployments, combine PostgreSQL, verified JWT identity, and container isolation.
+The default [local profile](quickstart.md) requires only SQLite. Hosted mode uses a provisioned PostgreSQL database, a fixed port and a trusted issuer. The web studio, local plugins, profile gateway and MCP switches are local-only.
 
-## Container deployment
+## Start a hosted instance on loopback
 
-Build and run the hardened multi-stage container (`Dockerfile` runs as non-root user `agentos`, UID 10001, with `/health/live` healthcheck):
-
-```console
-docker build -t agentos:local .
-```
-
-Use `docker-compose.yml` for a PostgreSQL 17 + Qdrant + AgentOS stack with no hardcoded credentials:
+Use an isolated PostgreSQL database. Provide `AGENTOS_DATABASE_URL` through a secret manager as a SQLAlchemy `postgresql+asyncpg` URL with percent-encoded credentials. Take a backup before upgrading an existing database. Stop writers and run migrations under a role with schema privileges. Replace the sample issuer in [hosted-auth.json](../deploy/hosted-auth.json) in a private copy. Set its `secret_env` variable to a fresh HS256 key of at least 32 random bytes or the public verification key of your RS256 issuer. Never put a signing key in the JSON file.
 
 ```console
-export AGENTOS_DB_PASSWORD="<strong-random-password>"
-export AGENTOS_AUTH_JWT_SECRET="<strong-jwt-signing-secret>"
-docker compose up -d
+agentos db migrate --profile hosted --workspace-id review --json
+agentos serve --profile hosted --hosted-config /secure/hosted-auth.json --port 8765
 ```
 
-## Hosted JWT identity and RBAC
+Migration upgrades to the packaged head and creates the named workspace if absent. Repeating the command preserves its data. The server checks the schema and the verification key before starting. Check `http://127.0.0.1:8765/health/ready`. Readiness does not authenticate a particular tenant. Obtain a short-lived token from your issuer and check `GET /api/v1/workspaces/review` with an Authorization bearer header. Omit credentials to verify HTTP 401.
 
-Start the hosted server against PostgreSQL with explicit JWT identity configuration:
+- The issuer must sign `iss`, `aud`, `exp`, `sub`, `workspace_id` and `role`. Actor and workspace IDs use 1–64 lowercase ASCII letters, digits, hyphens or underscores.
+- A viewer can read. An operator can also change workflows, run them and decide approvals. An admin can also request a memory index rebuild.
+- A signed claim for an unprovisioned workspace returns 404. The Host header must match an exact entry in `allowed_hosts`. Proxy forwarding headers are rejected.
+- Use a least-privilege runtime database role, a distinct migration role and encrypted connections for shared deployments. No public ingress configuration is provided.
+
+## Compose evaluation recipe
+
+The Compose example runs PostgreSQL and the hosted API. It shares a privileged database role and is for an isolated local evaluation only. It has been checked as YAML on Windows. Container runtime verification is still required.
+
+Use a fresh Compose project and disposable volume. Supply a new URL-safe hexadecimal `AGENTOS_DB_PASSWORD` and an independent random `AGENTOS_AUTH_JWT_SECRET` of at least 32 bytes outside the repository. Keep the default database name and user or use simple alphanumeric identifiers. Review the mounted identity example before use. The sample issuer under `.invalid` is a placeholder. Environment variables can be read by Docker administrators. Do not publish rendered Compose configurations.
 
 ```console
-export AGENTOS_DATABASE_URL="postgresql+asyncpg://agentos:<password>@postgres:5432/agentos"
-export AGENTOS_AUTH_JWT_SECRET="<strong-jwt-signing-secret>"
-agentos serve --profile hosted --hosted-config /etc/agentos/hosted-auth.json --host 0.0.0.0 --port 8765
+docker compose -p agentos-review config --quiet
+docker compose -p agentos-review --profile setup build
+docker compose -p agentos-review --profile setup run --rm migrate
+docker compose -p agentos-review up -d --wait agentos
+docker compose -p agentos-review ps
+docker compose -p agentos-review down
 ```
 
-Hosted deployments verify signed JWTs (`HS256` or `RS256`) via `HostedIdentityConfig` and `JwtAuthenticator`:
-
-- Required claims: `iss`, `aud`, `exp`, `sub`, `workspace_id`, `role`.
-- Roles:
-  - `viewer`: read-only endpoints (`GET`).
-  - `operator`: read, workflow/run/schedule writes, and durable approval decisions.
-  - `admin`: full workspace administration (including `/api/v1/memory/rebuild`).
-- Workspace scope is derived exclusively from verified token claims; requests targeting another workspace return `404`.
-- Running `agentos serve --profile hosted` without `--hosted-config` fails closed (exit code 2).
+Only the published API port binds to host loopback. The listener inside the isolated network accepts container traffic. A separate migration job initializes the default `review` workspace and receives no JWT secret. No Qdrant process is required for the default SQL memory path. The image runs as UID 10001. Starting the image with no command prints help. Stopping Compose preserves the database volume. The SQLite backup commands below do not cover PostgreSQL.
 
 ## Backup and restore runbook
 

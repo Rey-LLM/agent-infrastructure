@@ -1,5 +1,12 @@
 import asyncio
+import json
 import os
+import secrets
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -21,6 +28,8 @@ from agentos_server.workflow import compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
 from sqlalchemy import select, text
 from sqlalchemy.engine import URL, make_url
+from test_local_foundation import cli, get
+from test_operations_deployment import _make_jwt
 
 pytestmark = pytest.mark.requires_services
 
@@ -141,3 +150,75 @@ async def test_postgres_workers_cannot_complete_same_fixture(postgres_url: URL) 
                 "step.succeeded",
                 "run.succeeded",
             ]
+
+
+@pytest.mark.foundation
+def test_hosted_cli_bootstraps_fresh_postgres_and_verifies_access(
+    postgres_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "agentos_test_" + uuid4().hex
+
+    async def create_database() -> None:
+        async with storage(postgres_engine(postgres_url)) as engine, engine.connect() as db:
+            await db.execution_options(isolation_level="AUTOCOMMIT")
+            await db.execute(text(f'CREATE DATABASE "{name}"'))
+
+    asyncio.run(create_database())
+    # The disposable cluster is removed by scripts/test_postgres.py.
+    dsn = postgres_url.set(database=name).render_as_string(hide_password=False)
+    monkeypatch.setenv("AGENTOS_DATABASE_URL", dsn)
+    key = secrets.token_urlsafe(48)
+    monkeypatch.setenv("AGENTOS_AUTH_JWT_SECRET", key)
+    command = ("db", "migrate", "--profile", "hosted", "--workspace-id", "team-a", "--json")
+    for _ in range(2):
+        result = cli(*command)
+        assert result.returncode == 0
+        assert json.loads(result.stdout)["workspace_id"] == "team-a"
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    config = json.loads(
+        (Path(__file__).resolve().parents[2] / "deploy/hosted-auth.json").read_text()
+    )
+    config["allowed_hosts"] = [f"127.0.0.1:{port}"]
+    identity = tmp_path / "identity.json"
+    identity.write_text(json.dumps(config))
+    executable = shutil.which("agentos")
+    assert executable is not None
+    command_line = [
+        executable,
+        "serve",
+        "--profile",
+        "hosted",
+        "--hosted-config",
+        str(identity),
+        "--port",
+        str(port),
+    ]
+    with subprocess.Popen(
+        command_line, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ) as app:
+        try:
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                assert app.poll() is None, "Hosted server exited before readiness"
+                try:
+                    if get(port, "/health/ready")[0] == 200:
+                        break
+                except ConnectionRefusedError:
+                    pass
+                time.sleep(0.05)
+            else:
+                pytest.fail("Hosted server never became ready")
+            assert get(port, "/api/v1/runs")[0] == 401
+            for tenant, expected in (("team-a", 200), ("missing", 404)):
+                token = _make_jwt(
+                    key, workspace_id=tenant, iss=config["issuer"], aud=config["audience"]
+                )
+                auth = {"Authorization": "Bearer " + token}
+                assert get(port, "/api/v1/workspaces/team-a", auth)[0] == expected
+                assert get(port, "/api/v1/runs", auth)[0] == expected
+        finally:
+            app.terminate()
+            app.wait(timeout=10)
