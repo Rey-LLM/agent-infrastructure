@@ -53,6 +53,9 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     _profile_options(db_commands.add_parser("migrate", help="Upgrade to the packaged schema head"))
     serve = commands.add_parser("serve", help="Start the local API on loopback")
     _profile_options(serve, output=False)
+    serve.add_argument(
+        "--disable-fixture-tools", action="store_true", help="Deny fixture tool dispatch"
+    )
     serve.add_argument("--qdrant-port", type=int, help="Use a dedicated loopback Qdrant service")
     serve.add_argument(
         "--enable-gateway",
@@ -130,6 +133,7 @@ def _local_server(
     *,
     enable_gateway: bool = False,
     qdrant_port: int | None = None,
+    disable_fixture_tools: bool = False,
 ) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
@@ -139,6 +143,7 @@ def _local_server(
                 hashlib.sha256(token).digest(),
                 load_config(profile) if enable_gateway else None,
                 qdrant_port,
+                disable_fixture_tools,
             ),
             host=LOCAL_BIND,
             port=port,
@@ -154,7 +159,13 @@ def _local_server(
     )
 
 
-def _serve(profile: LocalProfile, port: int, enable_gateway: bool, qdrant_port: int | None) -> int:
+def _serve(
+    profile: LocalProfile,
+    port: int,
+    enable_gateway: bool,
+    qdrant_port: int | None,
+    disable_fixture_tools: bool,
+) -> int:
     _require_storage(profile)
     with _bind_loopback(port) as listener:
         actual_port = listener.getsockname()[1]
@@ -164,6 +175,7 @@ def _serve(profile: LocalProfile, port: int, enable_gateway: bool, qdrant_port: 
             profile.read_token(),
             enable_gateway=enable_gateway,
             qdrant_port=qdrant_port,
+            disable_fixture_tools=disable_fixture_tools,
         )
         emit("server_starting", port=actual_port)
         server.run(sockets=[listener])
@@ -207,7 +219,13 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
         profile.ensure_directory(create=args.command in {"init", "db"})
         with profile.exclusive():
             if args.command == "serve":
-                return _serve(profile, args.port, args.enable_gateway, args.qdrant_port)
+                return _serve(
+                    profile,
+                    args.port,
+                    args.enable_gateway,
+                    args.qdrant_port,
+                    args.disable_fixture_tools,
+                )
             if args.command == "demo":
                 return _demo(profile, args.json)
             profile.provision_token()

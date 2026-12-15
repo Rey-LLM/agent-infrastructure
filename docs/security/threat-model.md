@@ -27,3 +27,9 @@ Treat model output and tool proposals as untrusted data. Validate proposal names
 ## Local memory and state
 
 Session patches use a fixed data schema with optimistic revision guards. The API derives ownership from authentication. Memory is private to one actor and workspace and always treated as untrusted data. Exclude expired or deleted items at read time. Only items with explicit indexing consent may be projected to an operator-configured, dedicated loopback Qdrant service. The index receives deterministic vectors and identifiers. Vectors can leak information about source content, so the operator must protect the index. Verify every search hit against live SQL ownership, expiry, consent and revision before exposing content. No retrieval may authorize a tool or supply trusted instructions.
+
+## Fixture tool broker
+
+The worker may invoke one declared native fixture tool per agent attempt. The server fixes the available names, manifest revisions, empty input schema and read or local marker behavior. The operator can disable dispatch. Treat tool output as untrusted bounded data. A model proposal, prompt, memory record or caller-supplied name cannot install a handler or confer authority.
+
+Persist intent alongside the reservation. Check run, actor, immutable workflow, node, budget, current authorization, schema digest, lease and attempt again at dispatch. Store the fenced receipt before releasing the step. A marker is an internal SQL row keyed by the logical operation and committed with its receipt. An interrupted dispatch has unknown outcome. Only pure reads and transactionally deduplicated local markers are eligible for retries. Keep network tools, external writes and plugin loading disabled until their own trust checks are implemented.

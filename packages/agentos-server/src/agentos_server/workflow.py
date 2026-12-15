@@ -29,6 +29,8 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
     if spec.output not in dependencies:
         raise InvalidWorkflow("unknown_output", "Workflow output must name a declared node")
     for node in spec.nodes:
+        if isinstance(node, FixtureAgent) and node.tool_revision and not node.tools:
+            raise InvalidWorkflow("invalid_tool_pin", "A tool revision requires a declared tool")
         parents = node.depends_on
         if isinstance(node, Join) and len(parents) < 2:
             raise InvalidWorkflow("invalid_join", "A join requires at least two parents")

@@ -136,6 +136,46 @@ attempts = Table(
     ),
 )
 
+tool_operations = Table(
+    "tool_operations",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("run_id", String(32), primary_key=True),
+    Column("node_id", String(64), primary_key=True),
+    Column("fence", Integer, primary_key=True),
+    Column("operation_id", String(64), nullable=False),
+    Column("tool", String(64), nullable=False),
+    Column("manifest_digest", String(64), nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("held_at", BigInteger, nullable=False),
+    Column("dispatched_at", BigInteger),
+    Column("finished_at", BigInteger),
+    Column("output_digest", String(64)),
+    Column("reason", String(64)),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id", "node_id", "fence"],
+        [
+            "node_attempts.workspace_id",
+            "node_attempts.run_id",
+            "node_attempts.node_id",
+            "node_attempts.fence",
+        ],
+    ),
+)
+fixture_markers = Table(
+    "fixture_markers",
+    metadata,
+    Column("workspace_id", String(64), primary_key=True),
+    Column("operation_id", String(64), primary_key=True),
+    Column("run_id", String(32), nullable=False),
+    Column("node_id", String(64), nullable=False),
+    Column("recorded_at", BigInteger, nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id", "node_id"],
+        ["node_jobs.workspace_id", "node_jobs.run_id", "node_jobs.node_id"],
+    ),
+)
+
 model_attempts = Table(
     "model_attempts",
     metadata,

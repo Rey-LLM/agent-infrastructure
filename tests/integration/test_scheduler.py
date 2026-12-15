@@ -74,7 +74,9 @@ async def complete(engine, lease):
 
 
 async def test_fencing_concurrent_join_and_rollback(engine):
-    key = await submit(engine)
+    spec = json.loads(EXAMPLE.read_bytes())
+    spec["max_model_calls"] = 3
+    key = await submit(engine, spec)
     async with engine.begin() as db:
         old = await claim(db, "a")
         assert await old.renew(db)
@@ -91,9 +93,12 @@ async def test_fencing_concurrent_join_and_rollback(engine):
     assert not await complete(engine, old)
     async with engine.begin() as db:
         assert not await old.reserve(db)
+    assert not await complete(engine, new)
     async with engine.begin() as db:
         parallel = await claim(db, "b")
         assert parallel.node.id != new.node.id
+        assert await new.reserve(db)
+        assert await parallel.reserve(db)
     assert sorted(
         await asyncio.gather(
             complete(engine, new), complete(engine, parallel), complete(engine, new)

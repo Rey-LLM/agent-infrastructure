@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from agentos.runs import Finding, FixtureResult
+from agentos.tools import ToolOutput
 from agentos.workflows import Approval, FanOut, FixtureAgent, Node, Transform
 
 RELEASE_NOTES = "This migration adds workflow revisions. API compatibility is maintained."
@@ -36,12 +37,6 @@ class ChecklistModel:
         ]
 
 
-def read_notes(agent: FixtureAgent, remaining: int) -> str:
-    if "read_notes" not in agent.tools or remaining < 1:
-        raise StepFailure("tool_denied")
-    return RELEASE_NOTES
-
-
 async def evaluate(
     node: Node,
     inputs: list[FixtureResult],
@@ -50,11 +45,14 @@ async def evaluate(
     approvals: ApprovalPolicy | None = None,
     *,
     memory: tuple[str, ...] = (),
+    tool_output: ToolOutput | None = None,
 ) -> FixtureResult:
     if isinstance(node, Approval) and (approvals is None or not approvals.authorized(node)):
         raise StepFailure("approval_unavailable")
     if isinstance(node, FixtureAgent):
-        notes = read_notes(node, remaining_tools) if node.tools else RELEASE_NOTES
+        if node.tools and (remaining_tools < 1 or tool_output is None):
+            raise StepFailure("tool_denied")
+        notes = tool_output.notes if tool_output is not None else RELEASE_NOTES
         if node.memory_query:
             notes = "\n".join((notes, *memory))
         findings = await model.review(node, notes)

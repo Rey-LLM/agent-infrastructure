@@ -23,6 +23,7 @@ from agentos.memory import (
 )
 from agentos.models import ModelEvent, ModelRequest, ModelResult, UsageAttempt
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
+from agentos.tools import ToolManifest, ToolOperation
 from agentos.workflows import ResourceId, RevisionId, WorkflowRevision, WorkflowSpec
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
@@ -36,6 +37,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
+from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import WorkspaceRepository, local_storage_ready, sqlite_engine, storage
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
@@ -148,18 +150,20 @@ def create_app(
     token_digest: bytes,
     config: GatewayConfig | None = None,
     qdrant_port: int | None = None,
+    disable_fixture_tools: bool = False,
 ) -> FastAPI:
     host = f"{LOCAL_BIND}:{port}"
     origin = f"http://{host}"
     valid_hosts = {host, LOCAL_BIND} if port == 80 else {host}
     engine = sqlite_engine(profile.database)
+    registry = ToolRegistry(enabled=not disable_fixture_tools)
     index = Qdrant(qdrant_port) if qdrant_port else None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
         async with storage(engine), asyncio.TaskGroup() as tasks:
-            tasks.create_task(work_fixtures(engine, stop))
+            tasks.create_task(work_fixtures(engine, stop, registry))
             tasks.create_task(project_loop(engine, index, stop))
             try:
                 yield
@@ -486,6 +490,21 @@ def create_app(
             if await RunRepository(connection, scope.workspace_id).get(run_id) is None:
                 raise Denial(404, "not_found", "Run not found")
             return await RunKey(scope.workspace_id, run_id).inspect(connection)
+
+    @app.get("/api/v1/tools")
+    async def catalog(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[ToolManifest]:
+        return registry.catalog()
+
+    @app.get("/api/v1/runs/{run_id}/tools", responses=run_errors)
+    async def operations(
+        run_id: RunId, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+    ) -> list[ToolOperation]:
+        async with engine.connect() as connection:
+            if await RunRepository(connection, scope.workspace_id).get(run_id) is None:
+                raise Denial(404, "not_found", "Run not found")
+            return await inspect_tools(connection, RunKey(scope.workspace_id, run_id))
 
     @app.exception_handler(Conflict)
     async def conflict(request: Request, _: Conflict) -> JSONResponse:

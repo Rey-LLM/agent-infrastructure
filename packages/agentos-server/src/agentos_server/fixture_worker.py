@@ -8,6 +8,7 @@ from agentos.workflows import FixtureAgent
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from agentos_server.broker import ToolBroker, ToolRegistry
 from agentos_server.diagnostics import emit
 from agentos_server.fixture import (
     ChecklistModel,
@@ -20,7 +21,9 @@ from agentos_server.memory import MemoryStore
 from agentos_server.scheduler import LEASE_MS, claim, finish
 
 
-async def run_one(engine: AsyncEngine, owner: str, model: FixtureModel) -> bool:
+async def run_one(
+    engine: AsyncEngine, owner: str, model: FixtureModel, registry: ToolRegistry | None = None
+) -> bool:
     async with engine.begin() as db:
         lease = await claim(db, owner)
     if lease is None:
@@ -38,6 +41,10 @@ async def run_one(engine: AsyncEngine, owner: str, model: FixtureModel) -> bool:
         async def execute() -> None:
             try:
                 async with asyncio.timeout(10):
+                    result = None
+                    if isinstance(lease.node, FixtureAgent) and lease.node.tools:
+                        broker = ToolBroker(engine, registry or ToolRegistry())
+                        result = await broker.invoke(lease)
                     output = await evaluate(
                         lease.node,
                         lease.inputs,
@@ -45,6 +52,7 @@ async def run_one(engine: AsyncEngine, owner: str, model: FixtureModel) -> bool:
                         lease.remaining_tools,
                         ClosedApprovals(),
                         memory=context,
+                        tool_output=result,
                     )
             except TimeoutError:
                 failure = StepFailure("step_timeout", retryable=True)
@@ -69,13 +77,13 @@ async def run_one(engine: AsyncEngine, owner: str, model: FixtureModel) -> bool:
     return True
 
 
-async def work_fixtures(engine: AsyncEngine, stop: asyncio.Event) -> None:
+async def work_fixtures(engine: AsyncEngine, stop: asyncio.Event, registry: ToolRegistry) -> None:
     owner = uuid4().hex
     model = ChecklistModel()
     while not stop.is_set():
         delay = 0.1
         try:
-            if await run_one(engine, owner, model):
+            if await run_one(engine, owner, model, registry):
                 delay = 0
         except* SQLAlchemyError:
             emit("database_unavailable")

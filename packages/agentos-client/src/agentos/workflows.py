@@ -20,7 +20,8 @@ class FixtureAgent(Step):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     kind: Literal["fixture_agent"]
-    tools: Annotated[tuple[Literal["read_notes"], ...], Field(max_length=1)] = ()
+    tools: Annotated[tuple[Literal["read_notes", "mark_review"], ...], Field(max_length=1)] = ()
+    tool_revision: RevisionId | None = None
     memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
     required_terms: Annotated[tuple[Term, ...], Field(min_length=1, max_length=8)]
 

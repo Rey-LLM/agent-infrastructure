@@ -24,3 +24,5 @@ See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md), and the [r
 The [Model Gateway](docs/model-gateway.md) supports opt-in streaming and structured generation over explicitly configured model routes. The local demo runs independently of provider configuration.
 
 [Memory and session state](docs/memory.md) support private records, revision checks, offline retrieval and optional indexing in a dedicated local Qdrant instance.
+
+The [native tool broker](docs/tool-broker.md) records fenced operation receipts and supports a deduplicated local marker for testing worker recovery.

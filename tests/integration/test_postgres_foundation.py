@@ -127,6 +127,7 @@ async def test_postgres_workers_cannot_complete_same_fixture(postgres_url: URL) 
             assert lease is not None
             async with engine.begin() as second:
                 assert not await claim(second, "worker2")
+            assert await lease.reserve(first)
         result = await evaluate(lease.node, lease.inputs, ChecklistModel(), 0)
         async with engine.begin() as db:
             assert await finish(db, lease, result)

@@ -16,7 +16,8 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from agentos_server.database import attempts, jobs, run_events, runs
+from agentos_server import broker
+from agentos_server.database import attempts, jobs, run_events, runs, tool_operations
 from agentos_server.fixture import StepFailure
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -105,6 +106,7 @@ class RunKey:
         )
 
     async def stop_jobs(self, db: AsyncConnection) -> None:
+        await broker.interrupt(db, broker.scope(self), await now_ms(db), "run_stopped")
         await db.execute(
             jobs.update()
             .where(self.steps, jobs.c.status.in_(PENDING))
@@ -167,7 +169,8 @@ class Claim:
 
     async def reserve(self, db: AsyncConnection) -> bool:
         """Fence the final dispatch and charge each attempt before calling the model."""
-        if await self.lock(db) is None:
+        now = await self.lock(db)
+        if now is None:
             return False
         if not isinstance(self.node, FixtureAgent):
             return True
@@ -189,7 +192,10 @@ class Claim:
             .values(model_calls=1, tool_calls=len(self.node.tools))
             .returning(attempts.c.node_id)
         )
-        return charged.scalar_one_or_none() is not None
+        if charged.scalar_one_or_none() is None:
+            return False
+        await broker.hold(db, self, now)
+        return True
 
     async def renew(self, db: AsyncConnection) -> bool:
         now = await self.lock(db)
@@ -262,6 +268,16 @@ async def claim(db: AsyncConnection, owner: str) -> Claim | None:
     if job is None:
         return None
     if job.status == "claimed":
+        await broker.interrupt(
+            db,
+            and_(
+                broker.scope(key),
+                tool_operations.c.node_id == job.node_id,
+                tool_operations.c.fence == job.fence,
+            ),
+            now,
+            "lease_expired",
+        )
         await db.execute(
             attempts.update()
             .where(key.history, attempts.c.node_id == job.node_id, attempts.c.fence == job.fence)
@@ -312,6 +328,10 @@ async def finish(db: AsyncConnection, lease: Claim, outcome: FixtureResult | Ste
     now = await lease.lock(db)
     if now is None:
         return False
+    if isinstance(outcome, FixtureResult) and not await broker.ready(db, lease):
+        return False
+    if isinstance(outcome, StepFailure):
+        await broker.interrupt(db, broker.current(lease), now, "attempt_stopped")
     key, name = lease.key, lease.node.id
     error = outcome.code if isinstance(outcome, StepFailure) else None
     retry = (

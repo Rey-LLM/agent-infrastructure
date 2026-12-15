@@ -33,3 +33,7 @@ The [gateway](docs/model-gateway.md) accepts bounded, authenticated generation r
 ## Memory and state
 
 SQL owns private [memory records and session revisions](docs/memory.md). A projector compares the current and acknowledged item revisions, sends the latest point or deletion to a dedicated Qdrant service outside the transaction and acknowledges only matching revisions. Each search candidate must pass a fresh SQL lookup. Sessions serialize writes under the workspace lock and retain the applied patch alongside its resulting snapshot. The local fixture worker can read lexical context at reservation time. Model routes accept memory context only for local destinations.
+
+## Tool operations
+
+The [tool broker](docs/tool-broker.md) shares the scheduler's per-run lock. Reservation inserts the held operation in the claim's attempt. Dispatch commits before handler invocation, and successful completion requires the corresponding durable receipt. A stable operation identifier deduplicates the optional SQL marker across attempts. The public tool endpoints expose manifests and history. Model proposals remain data.

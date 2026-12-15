@@ -91,7 +91,7 @@ def main() -> int:
                     "-m",
                     "pytest",
                     "-m",
-                    "(foundation or orchestration or providers or memory_state) "
+                    "(foundation or orchestration or providers or memory_state or mcp_tools) "
                     "and requires_services",
                     "-q",
                 ],
