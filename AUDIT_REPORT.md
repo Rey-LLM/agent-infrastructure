@@ -48,3 +48,7 @@ The worker used an unconditional idle delay between scans. [Local measurements](
 ## API destination selection
 
 Previously, the CLI loaded a default local bearer token even for an operator-supplied remote URL. If an operator used that option without a separate credential, review the destination and rotate any exposed local credential. There is no evidence here of actual exposure. Regression tests intercept token-file access for alternate destinations, check the SDK transport policy without making external requests, and pipe an ephemeral credential through the CLI to a real loopback server. The compatibility `--token` option can still disclose values through process inspection.
+
+## Evaluation validity
+
+An empty expectation map previously earned a perfect score. Duplicate IDs collapsed when comparing, and different case sets could produce a delta from unrelated totals. New submissions reject empty expectations and repeated IDs. Comparison rejects incompatible IDs and expectations, including ambiguous historical cases. The notes themselves remain outside the comparison contract. The offline example uses identical synthetic text for both revisions.

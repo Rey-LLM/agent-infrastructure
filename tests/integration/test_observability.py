@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -11,7 +13,13 @@ import pytest
 from agentos.observability import EvalSuiteRequest
 from agentos_server.fixture import ChecklistModel
 from agentos_server.fixture_worker import run_one
-from agentos_server.observability import EvalRepository, TraceRepository, collect_metrics
+from agentos_server.observability import (
+    EvalRepository,
+    ObservabilityError,
+    TraceRepository,
+    collect_metrics,
+)
+from pydantic import ValidationError
 from test_local_foundation import cli, get, request, server
 from test_postgres_foundation import postgres_url as postgres_url
 from test_scheduler import engine as engine
@@ -122,6 +130,16 @@ async def test_eval_suite_comparison_traces_and_metrics(engine: object) -> None:
         assert diff.delta < 0
         assert diff.regressed_cases == ["case-good"]
         assert diff.improved_cases == []
+        for changed in ({"id": "other"}, {"expected_terms": {"migration": False}}):
+            first, second = candidate_req.cases
+            incompatible = await repo.run_suite(
+                candidate_req.model_copy(
+                    update={"cases": (first.model_copy(update=changed), second)}
+                )
+            )
+            with pytest.raises(ObservabilityError) as exc:
+                await repo.compare(base_run.id, incompatible.id)
+            assert exc.value.code == "incompatible_cases" and exc.value.status == 409
 
 
 def test_http_evals_traces_otlp_and_metrics(tmp_path: Path) -> None:
@@ -185,3 +203,30 @@ def test_http_evals_traces_otlp_and_metrics(tmp_path: Path) -> None:
         assert metrics["runs_total"] == 1
         assert metrics["eval_runs_total"] == 1
         assert metrics["step_attempts_total"] == 3
+
+
+def test_offline_regression_example(tmp_path):
+    profile = tmp_path / "regression"
+    assert cli("init", "--data-dir", str(profile)).returncode == 0
+    script = Path(__file__).resolve().parents[2] / "examples/offline-regression/compare.py"
+    with server(profile, tmp_path / "server.log") as port:
+        command = [sys.executable, str(script), "--data-dir", str(profile), "--port", str(port)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        diff = json.loads(result.stdout)
+        assert diff["baseline_score"] == 1.0 and diff["candidate_score"] == 0.5
+        assert diff["regressed_cases"] == ["release-notes"]
+
+
+@pytest.mark.parametrize("expected, count", [({}, 1), ({"rollback": True}, 2)])
+def test_evaluations_reject_unscored_and_duplicate_cases(expected, count):
+    case = {"id": "one", "notes": "rollback", "expected_terms": expected}
+    suite = {
+        "suite_name": "release",
+        "workflow_id": "review",
+        "revision": "a" * 64,
+        "cases": [case] * count,
+    }
+    with pytest.raises(ValidationError) as exc:
+        EvalSuiteRequest.model_validate_json(json.dumps(suite))
+    assert {error["loc"][0] for error in exc.value.errors()} == {"cases"}

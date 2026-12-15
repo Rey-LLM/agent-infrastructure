@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from agentos.models import StrictInput
 from agentos.workflows import ResourceId, RevisionId
@@ -11,7 +11,10 @@ from agentos.workflows import ResourceId, RevisionId
 class EvalCase(StrictInput):
     id: ResourceId
     notes: Annotated[str, Field(min_length=1, max_length=4096)]
-    expected_terms: dict[Annotated[str, Field(min_length=1, max_length=80)], bool]
+    expected_terms: Annotated[
+        dict[Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")], bool],
+        Field(min_length=1),
+    ]
 
 
 class EvalSuiteRequest(StrictInput):
@@ -19,6 +22,13 @@ class EvalSuiteRequest(StrictInput):
     workflow_id: ResourceId
     revision: RevisionId
     cases: Annotated[tuple[EvalCase, ...], Field(min_length=1, max_length=32)]
+
+    @field_validator("cases")
+    @classmethod
+    def unique_cases(cls, cases: tuple[EvalCase, ...]) -> tuple[EvalCase, ...]:
+        if len({case.id for case in cases}) != len(cases):
+            raise ValueError("Each evaluation case needs a distinct ID")
+        return cases
 
 
 class EvalCaseResult(StrictInput):

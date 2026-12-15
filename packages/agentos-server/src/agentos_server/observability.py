@@ -353,13 +353,9 @@ class EvalRepository:
             final = outputs.get(pinned.spec.output, FixtureResult(findings=[], model_calls=0))
             actual_map = {f.term: f.present for f in final.findings}
             expected = dict(case.expected_terms)
-            if expected:
-                matched = sum(1 for k, v in expected.items() if actual_map.get(k) == v)
-                case_score = round(matched / len(expected), 4)
-                passed = matched == len(expected)
-            else:
-                case_score = 1.0
-                passed = True
+            matched = sum(1 for k, v in expected.items() if actual_map.get(k) == v)
+            case_score = round(matched / len(expected), 4)
+            passed = matched == len(expected)
             elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
             case_results.append(
                 EvalCaseResult(
@@ -468,6 +464,21 @@ class EvalRepository:
         candidate = await self.get(candidate_id)
         if baseline is None or candidate is None:
             raise ObservabilityError("not_found", "Evaluation run not found", 404)
+
+        def expectations(run: EvalRunView) -> dict[str, dict[str, bool]]:
+            return {item.case_id: item.expected for item in run.results}
+
+        criteria = expectations(baseline)
+        if (
+            len(criteria) != len(baseline.results)
+            or len(criteria) != len(candidate.results)
+            or not criteria
+            or not all(criteria.values())
+            or criteria != expectations(candidate)
+        ):
+            raise ObservabilityError(
+                "incompatible_cases", "Compare the same case IDs and expected findings", 409
+            )
         base_map = {item.case_id: item.score for item in baseline.results}
         cand_map = {item.case_id: item.score for item in candidate.results}
         regressed = sorted(
