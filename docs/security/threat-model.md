@@ -1,0 +1,18 @@
+# Threat model
+
+## Trust boundaries
+
+The local profile trusts the host operator and a private data directory. A browser tab, caller-supplied identifiers, and request metadata are untrusted. The CLI presents a generated per-install credential to a loopback API. The API derives workspace scope from the authenticated principal and queries a local SQLite file. Local administrator and same-user process compromise are outside this profile's protection.
+
+Hosted operation introduces separate identities, a reverse proxy, workers, shared storage, and operator-held secrets. Provider, tool, event, plugin, and executor integrations each introduce a distinct trust boundary.
+
+| Boundary or asset | Abuse case | Control and evidence owner |
+| --- | --- | --- |
+| Local listener and credentials | Cross-origin browser requests, alternate Host or proxy headers, accidental credential disclosure | API rejects unapproved Host, Origin, and forwarded headers and requires bearer authentication for protected routes. Bootstrap provisions private files. Phase 1 tests the real HTTP boundary and sanitized diagnostics. |
+| Workspace data | Identifier substitution, SQL injection, or loss during restart | Persistence scopes queries by authenticated workspace and uses bound parameters. Phase 1 tests auth, schema state, and restart on SQLite and migrations on PostgreSQL. |
+| Durable jobs and tool effects | Stale worker, duplicate job, ambiguous effect, or runaway usage | Runtime owns transactional transitions, fencing, and budgets. Security broker verifies current policy before effects. Phases 2, 5, 6, and 8 own concurrency, denial, and recovery evidence. |
+| Model and integration data | Injected instructions, provider leakage, or misuse of an endpoint | Adapters treat returned content as data. Authorized policy and bounded egress own dispatch. Relevant gateway and integration phases verify denied paths with inert fixtures. |
+| Untrusted execution | Host data access or resource exhaustion | Dedicated Linux executor requires verified isolation and limits before enablement. Phase 6 owns this gate. |
+| Dependencies, capture, and backups | Unreviewed package changes or data exposed outside the live database | Tooling owns dependency locks and provenance. Logging allowlists metadata. Operators protect and verify backups. |
+
+Prompt injection within otherwise authorized actions, already dispatched effects, supply-chain compromise, and privileged host access remain material residual risks as integrations become available. Record new controls and their verification before exposing each integration.
