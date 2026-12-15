@@ -109,6 +109,9 @@ async def test_checkpoints_fork_offline_replay_and_schedules(engine: object) -> 
         final_sched = await sched_repo.get(sched.id)
         assert final_sched is not None and final_sched.status == "completed"
         assert final_sched.run_count == 2
+        # Clean up scheduled runs so shared PostgreSQL service lane stays isolated.
+        for fired_id in (*first_fired, *second_fired):
+            await RunRepository(db, key.workspace).cancel(fired_id)
 
 
 def test_http_checkpoints_replay_fork_and_schedule_loop(tmp_path: Path) -> None:

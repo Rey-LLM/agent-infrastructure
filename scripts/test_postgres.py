@@ -91,12 +91,13 @@ def main() -> int:
                     "-m",
                     "pytest",
                     "-m",
-                    "(foundation or orchestration or providers or memory_state or mcp_tools) "
+                    "(foundation or orchestration or providers or memory_state or mcp_tools "
+                    "or security_approval or evaluation_observability or recovery_replay) "
                     "and requires_services",
                     "-q",
                 ],
                 env=env,
-                timeout=90,
+                timeout=240,
                 check=False,
             )
             return result.returncode
