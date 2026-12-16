@@ -2,6 +2,16 @@
 
 This example connects AgentOS workflows to local **Ollama** and **llama.cpp** (`llama-server`) backends with zero API credits and a hard `$0` budget cap (`max_cost_nanos: 0`).
 
+## Option A: One-command self-contained demo (zero setup required)
+
+Run the standalone script below to launch a temporary local mock Ollama + `llama.cpp` server and a disposable AgentOS profile, exercising presets, loopback discovery, all four routing modes (including unknown-pricing rejection), token preflight, automatic `429 Retry-After` fallback during a real workflow run, SQL analytics, and safe offline replay:
+
+```console
+uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py
+```
+
+## Option B: Connect your own local Ollama or llama.cpp server
+
 1. Copy `gateway.example.json` into your private AgentOS profile directory as `gateway.json` (on POSIX set mode `0600`; on Windows place it inside the initialized owner-only profile folder) and edit `model` to match a model loaded in Ollama (`127.0.0.1:11434`) or `llama-server` (`127.0.0.1:8080`).
 2. Start AgentOS with the Model Gateway and Dashboard enabled:
 

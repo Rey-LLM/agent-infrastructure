@@ -107,7 +107,9 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="group")
 
-    wf = sub.add_parser("workflows", help="List, validate, publish, and inspect workflows")
+    wf = sub.add_parser(
+        "workflows", help="List, validate, publish, inspect, export, and import workflows"
+    )
     wf_sub = wf.add_subparsers(dest="action", required=True)
     wf_list = wf_sub.add_parser("list")
     _add_conn_args(wf_list)
@@ -134,7 +136,10 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     tpl_sub = tpl.add_subparsers(dest="action", required=True)
     _add_conn_args(tpl_sub.add_parser("list"))
 
-    runs = sub.add_parser("runs", help="List, submit, inspect, cancel, and replay workflow runs")
+    runs = sub.add_parser(
+        "runs",
+        help="List, submit, inspect, diagnose, export flight recorder, cancel, and replay runs",
+    )
     runs_sub = runs.add_subparsers(dest="action", required=True)
     r_list = runs_sub.add_parser("list")
     _add_conn_args(r_list)

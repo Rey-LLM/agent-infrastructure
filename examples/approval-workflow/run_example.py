@@ -44,8 +44,16 @@ def main() -> int:
 
         replay = client.replay_run(run.id)
         print(
-            f"Offline replay: deterministic={replay.deterministic}, "
+            f"Offline replay: comparison={replay.comparison}, "
+            f"deterministic={replay.deterministic}, "
             f"side_effects_suppressed={replay.side_effects_suppressed}"
+        )
+
+        diag = client.diagnose_run(run.id)
+        recorder = client.export_flight_recorder(run.id)
+        print(f"Diagnosis: {diag.outcome} ({diag.summary})")
+        print(
+            f"Flight recorder bundle sha256={recorder.sha256[:16]}... ({len(recorder.steps)} steps)"
         )
     return 0
 

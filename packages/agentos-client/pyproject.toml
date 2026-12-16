@@ -1,11 +1,27 @@
 [project]
 name = "agentos-client"
 version = "0.1.0rc1"
-description = "AgentOS client contracts and command-line interface"
+description = "Zero-server-dependency Python SDK, v1 contracts, and CLI for AgentOS"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["ai-agents", "agent-orchestration", "model-gateway", "mcp", "workflow", "cli", "sdk"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
 dependencies = ["pydantic>=2.12,<3"]
+
+[project.urls]
+Homepage = "https://github.com/Rey-LLM/agent-infrastructure"
+Repository = "https://github.com/Rey-LLM/agent-infrastructure"
+Issues = "https://github.com/Rey-LLM/agent-infrastructure/issues"
+Changelog = "https://github.com/Rey-LLM/agent-infrastructure/blob/main/CHANGELOG.md"
 
 [project.scripts]
 agentos = "agentos.cli:main"
