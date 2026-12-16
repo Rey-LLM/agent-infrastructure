@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
@@ -197,6 +198,14 @@ def test_db_backup_and_verified_restore_cli(tmp_path: Path) -> None:
 def test_container_deployment_files_are_hardened() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    context = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert context[0] == "**"
+    for package in ("agentos-client", "agentos-server"):
+        directory = ROOT / "packages" / package
+        metadata = tomllib.loads((directory / "pyproject.toml").read_text(encoding="utf-8"))
+        for filename in ("pyproject.toml", metadata["project"]["readme"], "LICENSE"):
+            assert (directory / filename).is_file()
+            assert f"!packages/{package}/{filename}" in context
     assert "USER agentos" in dockerfile
     assert "HEALTHCHECK" in dockerfile
     assert "no-new-privileges:true" in compose

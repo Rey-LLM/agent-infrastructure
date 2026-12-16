@@ -20,18 +20,25 @@ Migration upgrades to the packaged head and creates the named workspace if absen
 
 ## Compose evaluation recipe
 
-The Compose example runs PostgreSQL and the hosted API. It shares a privileged database role and is for an isolated local evaluation only. It has been checked as YAML on Windows. Container runtime verification is still required.
+The Compose example runs PostgreSQL and the hosted API. It shares a privileged database role and is for an isolated local evaluation only. Compose 5.8.1 validated the setup profile on Windows. The Docker build context now includes both package READMEs required by the build backend. A clean install from the allow-listed sources passed on Windows. Linux wheel resolution passed for x86-64 and ARM64. Image builds, startup and restart still require Docker Engine.
 
 Use a fresh Compose project and disposable volume. Supply a new URL-safe hexadecimal `AGENTOS_DB_PASSWORD` and an independent random `AGENTOS_AUTH_JWT_SECRET` of at least 32 bytes outside the repository. Keep the default database name and user or use simple alphanumeric identifiers. Review the mounted identity example before use. The sample issuer under `.invalid` is a placeholder. Environment variables can be read by Docker administrators. Do not publish rendered Compose configurations.
 
 ```console
-docker compose -p agentos-review config --quiet
+docker compose -p agentos-review --profile setup config --quiet
 docker compose -p agentos-review --profile setup build
 docker compose -p agentos-review --profile setup run --rm migrate
 docker compose -p agentos-review up -d --wait agentos
 docker compose -p agentos-review ps
+curl -fsS http://127.0.0.1:8765/health/ready
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/api/v1/runs
+docker compose -p agentos-review restart agentos
+docker compose -p agentos-review up -d --wait agentos
+curl -fsS http://127.0.0.1:8765/health/ready
 docker compose -p agentos-review down
 ```
+
+In a POSIX shell, expect both readiness requests to succeed and the unauthenticated runs request to return 401. Save the results and image IDs before removing the evaluation stack. Do not record secret values.
 
 Only the published API port binds to host loopback. The listener inside the isolated network accepts container traffic. A separate migration job initializes the default `review` workspace and receives no JWT secret. No Qdrant process is required for the default SQL memory path. The image runs as UID 10001. Starting the image with no command prints help. Stopping Compose preserves the database volume. The SQLite backup commands below do not cover PostgreSQL.
 

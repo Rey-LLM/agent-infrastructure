@@ -5,10 +5,12 @@
 !LICENSE
 !README.md
 !packages/agentos-client/LICENSE
+!packages/agentos-client/README.md
 !packages/agentos-client/pyproject.toml
 !packages/agentos-client/src/agentos/py.typed
 !packages/agentos-client/src/agentos/**/*.py
 !packages/agentos-server/LICENSE
+!packages/agentos-server/README.md
 !packages/agentos-server/pyproject.toml
 !packages/agentos-server/src/agentos_server/py.typed
 !packages/agentos-server/src/agentos_server/**/*.py

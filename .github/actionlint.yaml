@@ -1,0 +1,4 @@
+# Optional workflow_dispatch lane in ci.yml
+self-hosted-runner:
+  labels:
+    - agentos-foundation
