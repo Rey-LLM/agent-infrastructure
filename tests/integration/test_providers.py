@@ -868,3 +868,19 @@ async def test_cancellation_during_settlement_drains_write(engine, workspace, mo
     with pytest.raises(asyncio.CancelledError):
         await task
     assert (await history(engine, workspace))[0]["state"] == "settled"
+
+
+def test_rolling_tokens_release_reconcile_and_wait_for_sufficient_capacity():
+    breaker = Breaker()
+    first = breaker.record_attempt(1, 40)
+    second = breaker.record_attempt(10, 90)
+    late = breaker.record_attempt(12, 10)
+    breaker.reconcile(second, 110)
+    breaker.release(late)
+    assert breaker.recent_tokens == 150
+    assert breaker.check_state(20, tpm_limit=160, tokens=80) == ("rate_limit_cooldown", 50)
+    assert breaker.recent_rpm(62) == 1
+    breaker.reconcile(first, 500)
+    assert breaker.recent_tokens == 110
+    assert breaker.check_state(70, tpm_limit=160, tokens=160) == (None, None)
+    assert breaker.recent_tokens == 0

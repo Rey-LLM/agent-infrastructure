@@ -1,6 +1,6 @@
 [project]
 name = "agentos-client"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Zero-server-dependency Python SDK, v1 contracts, and CLI for AgentOS"
 readme = "README.md"
 requires-python = ">=3.12"

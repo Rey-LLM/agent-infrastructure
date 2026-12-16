@@ -53,7 +53,13 @@ def _parse(argv: Sequence[str] | None, prog: str) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=version("agentos-server"))
     commands = parser.add_subparsers(dest="command", required=True)
     _profile_options(commands.add_parser("init", help="Initialize and migrate a local profile"))
-    _profile_options(commands.add_parser("doctor", help="Check local credentials and storage"))
+    doctor = commands.add_parser("doctor", help="Check local credentials and storage")
+    _profile_options(doctor)
+    doctor.add_argument(
+        "--gateway",
+        action="store_true",
+        help="Also validate private gateway.json offline without contacting providers",
+    )
     _profile_options(commands.add_parser("demo", help="Run the packaged offline fixture"))
     db = commands.add_parser("db", help="Manage database migrations and SQLite backups")
     db_commands = db.add_subparsers(dest="db_command", required=True)
@@ -158,6 +164,8 @@ def _show(status: str, json_output: bool) -> None:
         print(json.dumps({"profile": "local", "status": status, "sqlite": sqlite3.sqlite_version}))
     else:
         print(f"Local profile {status.replace('_', ' ')} (SQLite {sqlite3.sqlite_version}).")
+        if status == "init_required":
+            print("Run agentos init with the same --data-dir, then run agentos demo.")
 
 
 async def _upgrade(profile: LocalProfile) -> None:
@@ -176,14 +184,41 @@ def _require_storage(profile: LocalProfile) -> None:
         raise LocalProfileError("Schema or workspace is unready. Run agentos db migrate.")
 
 
-def _doctor(profile: LocalProfile, json_output: bool) -> int:
+def _doctor(profile: LocalProfile, json_output: bool, *, gateway: bool = False) -> int:
     if not profile.directory.exists():
         _show("init_required", json_output)
-        return 0
+        return FAILURE if gateway else 0
     profile.ensure_directory()
     profile.read_token()
     _require_storage(profile)
-    _show("ready", json_output)
+    if gateway:
+        config = load_config(profile)
+        local = sum(provider.local for provider in config.providers.values())
+        summary = {
+            "routes": len(config.routes),
+            "providers": len(config.providers),
+            "local_providers": local,
+            "cost_capped": config.max_cost_nanos is not None,
+        }
+        if json_output:
+            print(
+                json.dumps(
+                    {
+                        "profile": "local",
+                        "status": "ready",
+                        "sqlite": sqlite3.sqlite_version,
+                        "gateway": summary,
+                    }
+                )
+            )
+        else:
+            print(
+                f"Gateway configuration valid. {len(config.routes)} routes, "
+                f"{local} local providers. No provider contacted."
+            )
+            print("Start agentos serve --enable-gateway, then run agentos models discover.")
+    else:
+        _show("ready", json_output)
     return 0
 
 
@@ -197,7 +232,10 @@ def _bind_loopback(port: int) -> Iterator[socket.socket]:
         try:
             listener.bind((LOCAL_BIND, port))
         except OSError:
-            raise LocalProfileError("Could not bind to the requested loopback port.") from None
+            raise LocalProfileError(
+                f"Could not bind to 127.0.0.1:{port}. Check port availability or use "
+                "agentos serve --port 0 to select a free port."
+            ) from None
         yield listener
 
 
@@ -405,7 +443,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "agentos-server") -> 
         verify_sqlite_version()
         profile = LocalProfile.resolve(args.data_dir)
         if args.command == "doctor":
-            return _doctor(profile, args.json)
+            return _doctor(profile, args.json, gateway=args.gateway)
         profile.ensure_directory(create=args.command in {"init", "db"})
         with profile.exclusive():
             if args.command == "serve":

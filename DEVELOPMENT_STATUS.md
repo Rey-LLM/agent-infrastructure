@@ -1,5 +1,11 @@
 # Development status
 
+## 0.1.0rc2 implementation
+
+The [Ubuntu Linux isolation probe and Docker job](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49784182716) passed on `d8c39b6`. The fixed probe gives no runtime execution permission. RC2 retains schema `0011_schedule_cron_and_indexes` and the current UI. Gateway changes cover admission performance, local discovery, cold starts and route validation before tool dispatch. Use `agentos doctor --gateway` for offline validation and `agentos models discover --require-local` against a running gateway.
+
+Local Windows verification passed 96 focused provider, SDK, CLI and profile checks, two final CLI checks and 51 disposable PostgreSQL/Qdrant tests. A local 24B model on LM Studio completed [the example](examples/free-gateway/workflow.json) using 344 tokens and one zero-priced call. Restart preserved its checkpoint and rejected another call with HTTP 429. No public model traffic was used. Next, validate the release distributions and full hosted matrix.
+
 ## Candidate follow-up
 
 Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. [Ubuntu Compose](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49783795768) passed the full deployment and restart check. The next check is the fixed Linux isolation probe. Both local sandbox policy tests passed, and the Linux probe correctly skipped on Windows. No runtime executor is enabled. Migration head remains `0011_schedule_cron_and_indexes`.

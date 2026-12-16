@@ -99,6 +99,7 @@ def _build_remote_parser() -> argparse.ArgumentParser:
         "  agentos init\n"
         "  agentos doctor\n"
         "  agentos demo --json\n"
+        "  agentos doctor --gateway  (optional, after configuring gateway.json)\n"
         "  agentos serve --enable-ui\n\n"
         "Use the same --data-dir for each command if you change the profile.\n"
         "Use agentos db --help for migrations and backups or agentos mcp-serve --help for stdio.\n"
@@ -296,7 +297,13 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     _add_conn_args(mod_sub.add_parser("routes"))
     _add_conn_args(mod_sub.add_parser("budget"))
     _add_conn_args(mod_sub.add_parser("health"))
-    _add_conn_args(mod_sub.add_parser("discover"))
+    discover = mod_sub.add_parser("discover", help="Probe loopback model catalogs")
+    _add_conn_args(discover)
+    discover.add_argument(
+        "--require-local",
+        action="store_true",
+        help="Exit nonzero unless at least one configured local model is listed",
+    )
     _add_conn_args(mod_sub.add_parser("analytics"))
     _add_conn_args(mod_sub.add_parser("presets"))
     mod_u = mod_sub.add_parser("usage")
@@ -503,7 +510,17 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
         elif action == "health":
             _dump(client.model_health())
         elif action == "discover":
-            _dump(client.model_discover())
+            catalog = client.model_discover()
+            _dump(catalog)
+            if args.require_local and not any(
+                item.local and item.configured_model_available for item in catalog
+            ):
+                print(
+                    "No configured local model found. Start the model server and check "
+                    "the model ID and port in gateway.json.",
+                    file=sys.stderr,
+                )
+                return FAILURE
         elif action == "analytics":
             _dump(client.model_analytics())
         elif action == "presets":

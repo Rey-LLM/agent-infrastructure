@@ -143,7 +143,9 @@ async def dispatch(
         url += f"/{provider.model}:{method}"
     headers = credentials(provider)
     timeout = aiohttp.ClientTimeout(
-        total=seconds, connect=min(seconds, 5), sock_read=min(seconds, 30)
+        total=seconds,
+        connect=min(seconds, 5),
+        sock_read=seconds if provider.local else min(seconds, 30),
     )
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False, limit=1)
     try:
@@ -212,6 +214,8 @@ async def discover_local_provider(
     parsed = urlsplit(provider.url)
     origin = f"http://127.0.0.1:{parsed.port}"
     probe_path = "/api/tags" if provider.family == "ollama" else "/v1/models"
+    if provider.family != "ollama" and parsed.path.endswith("/chat/completions"):
+        probe_path = parsed.path.removesuffix("/chat/completions") + "/models"
     timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(timeout_seconds, 1.0))
     start = time.monotonic()
     try:
@@ -279,25 +283,38 @@ async def discover_local_provider(
             latency_ms=int((time.monotonic() - start) * 1000),
         )
 
-    models: list[str] = []
-    if provider.family == "ollama":
-        raw_models = payload.get("models")
-        if isinstance(raw_models, list):
-            for entry in raw_models[:100]:
-                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-                    models.append(entry["name"][:128])
-    else:
-        raw_data = payload.get("data")
-        if isinstance(raw_data, list):
-            for entry in raw_data[:100]:
-                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                    models.append(entry["id"][:128])
-    discovered = tuple(dict.fromkeys(models))
-    available = provider.model in discovered or (
-        provider.family == "ollama"
-        and ":" not in provider.model
-        and f"{provider.model}:latest" in discovered
-    )
+    ollama = provider.family == "ollama"
+    entries = payload.get("models" if ollama else "data")
+    models: dict[str, None] = {}
+    available = False
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            value = (entry.get("name") or entry.get("model")) if ollama else entry.get("id")
+            if not isinstance(value, str) or not value.isprintable() or not value.strip():
+                continue
+            # Search the whole byte-bounded response. Never match a truncated identifier.
+            if value == provider.model or (
+                ollama
+                and ":" not in provider.model.rsplit("/", 1)[-1]
+                and value == provider.model + ":latest"
+            ):
+                available = True
+            if len(models) < 100 and len(value) <= 128:
+                models[value] = None
+    if not isinstance(entries, list) or (entries and not models and not available):
+        return ProviderDiscoveryResult(
+            provider=name,
+            family=provider.family,
+            local=True,
+            reachable=True,
+            status="malformed",
+            configured_model=provider.model,
+            configured_model_available=None,
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
+    discovered = tuple(models)
     return ProviderDiscoveryResult(
         provider=name,
         family=provider.family,
@@ -307,5 +324,5 @@ async def discover_local_provider(
         configured_model=provider.model,
         configured_model_available=available,
         discovered_models=discovered,
-        latency_ms=elapsed,
+        latency_ms=int((time.monotonic() - start) * 1000),
     )

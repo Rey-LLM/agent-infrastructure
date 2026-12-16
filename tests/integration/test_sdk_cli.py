@@ -213,3 +213,17 @@ def test_sdk_rejects_http_redirects_without_following():
         finally:
             httpd.shutdown()
             worker.join()
+
+
+def test_discovery_exit_status_is_opt_in(monkeypatch, capsys):
+    monkeypatch.setattr(AgentOSClient, "model_discover", lambda self: [])
+    monkeypatch.setattr(
+        "agentos.cli._client_from_args",
+        lambda args: AgentOSClient("http://127.0.0.1:8765", token="test-only"),
+    )
+    assert main(["models", "discover"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main(["models", "discover", "--require-local"]) != 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == []
+    assert "No configured local model" in captured.err

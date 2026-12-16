@@ -561,14 +561,22 @@ def test_http_discovery_presets_explain_and_workflow_gateway_integration(tmp_pat
                         }
                     ],
                 }
+                mem_leak_wf["max_tool_calls"] = 1
+                mem_leak_wf["nodes"][0]["tools"] = ["read_notes"]
                 leak_rev = client.publish_workflow("mem-public-blocked", mem_leak_wf)
                 leak_run = client.submit_run("mem-public-blocked", leak_rev.revision)
                 leak_done = client.wait_for_run(leak_run.id, timeout=15.0)
                 assert leak_done.status == "failed"
                 assert leak_done.error_code == "model_egress_denied"
+                # The scheduler records a fenced hold before execution, even on denial.
+                (operation,) = client.get_run_tools(leak_run.id)
+                assert operation.dispatched_at is None
+                assert operation.reason == "attempt_stopped"
 
                 # CLI subcommands work cleanly.
                 conn = ["--url", base, "--data-dir", str(profile)]
+                local = cli("models", "discover", "--require-local", *conn)
+                assert local.returncode == 0 and json.loads(local.stdout)
                 cli_presets = cli("models", "presets", *conn)
                 assert cli_presets.returncode == 0
                 assert "llama-cpp-local" in cli_presets.stdout
@@ -586,6 +594,81 @@ def test_http_discovery_presets_explain_and_workflow_gateway_integration(tmp_pat
                 done_fail = client_nogw.wait_for_run(run_fail.id, timeout=15.0)
                 assert done_fail.status == "failed"
                 assert done_fail.error_code == "gateway_unavailable"
+        finally:
+            backend.shutdown()
+            thread.join()
+
+
+def test_offline_gateway_doctor_keeps_configuration_private(tmp_path):
+    profile = tmp_path / "profile"
+    args = ("--data-dir", str(profile))
+    assert cli("init", *args).returncode == 0
+    check = ("doctor", "--gateway", *args)
+    missing = cli(*check)
+    assert missing.returncode and "gateway.example.json" in missing.stderr
+    path = profile / "gateway.json"
+    config = _multi_tier_config().model_dump(mode="json")
+    config["providers"]["paid_premium"]["context_tokens"] = "hidden-input"
+    path.write_text(json.dumps(config))
+    if os.name != "nt":
+        path.chmod(0o600)
+    invalid = cli(*check)
+    assert invalid.returncode and "providers.*.context_tokens" in invalid.stderr
+    assert "hidden-input" not in invalid.stderr and "AGENTOS_KEY_" not in invalid.stderr
+    path.write_text(_multi_tier_config().model_dump_json())
+    ready = cli(*check, "--json")
+    assert ready.returncode == 0 and "AGENTOS_KEY_" not in ready.stdout
+    assert json.loads(ready.stdout)["gateway"] == {
+        "providers": 5,
+        "routes": 2,
+        "local_providers": 2,
+        "cost_capped": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_discovery_prefix_malformed_and_large_catalog():
+    from agentos_server.providers.transport import discover_local_provider
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            payload = {
+                "/local/v1/models": {
+                    "data": [{"id": str(i)} for i in range(105)] + [{"id": "selected"}]
+                },
+                "/api/tags": {"models": [{"model": "host:1234/m:latest"}]},
+                "/v1/models": {"error": "unexpected payload"},
+            }[self.path]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as backend:
+        thread = threading.Thread(target=backend.serve_forever, daemon=True)
+        thread.start()
+        try:
+            root = f"http://127.0.0.1:{backend.server_port}"
+
+            async def discover(endpoint, model="selected", family="compatible"):
+                return await discover_local_provider(
+                    "test",
+                    Provider(
+                        family=family,
+                        endpoint=root + endpoint,
+                        model=model,
+                        context_tokens=4096,
+                    ),
+                )
+
+            result = await discover("/local/v1/chat/completions")
+            assert result.configured_model_available and len(result.discovered_models) == 100
+            bad = await discover("/v1/chat/completions")
+            assert bad.status == "malformed" and bad.configured_model_available is None
+            tag = await discover("/api/chat", "host:1234/m", "ollama")
+            assert tag.configured_model_available
         finally:
             backend.shutdown()
             thread.join()

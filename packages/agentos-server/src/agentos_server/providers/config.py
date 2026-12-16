@@ -16,7 +16,7 @@ from agentos.models import (
     StrictInput,
 )
 from agentos.workflows import ResourceId, RoutingMode
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from agentos_server.profile import LocalProfile, LocalProfileError, _check_owned
 
@@ -233,12 +233,33 @@ def load_config(profile: LocalProfile) -> GatewayConfig:
         with path.open("rb") as file:
             data = file.read(65537)
         if len(data) > 65536:
-            raise ValueError("Oversized gateway configuration")
+            raise LocalProfileError("gateway.json exceeds the 64 KiB configuration limit.")
         return GatewayConfig.model_validate_json(data)
-    except (ValueError, OSError):
+    except FileNotFoundError:
         raise LocalProfileError(
-            "Check the private gateway.json file and provider settings."
+            "Missing gateway.json in the local profile. Start with "
+            "examples/free-gateway/gateway.example.json and set owner-only permissions."
         ) from None
+    except ValidationError as exc:
+        # Error messages, dynamic field names and input values can all contain credentials.
+        first = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        loc = first["loc"]
+        field = loc[0] if loc and loc[0] in GatewayConfig.model_fields else "configuration"
+        if len(loc) > 2 and loc[2] in (*Provider.model_fields, *Route.model_fields):
+            field = f"{field}.*.{loc[2]}"
+        if first["type"] == "json_invalid":
+            hint = "Check JSON syntax."
+        elif first["type"] == "missing":
+            hint = f"Required field missing in {field}."
+        elif field == "providers" or field.endswith(".endpoint"):
+            hint = "Check provider URLs, pricing and credential references."
+        elif field == "configuration":
+            hint = "Check route destinations, classifications and credential reuse."
+        else:
+            hint = f"Check {field} against docs/model-gateway.md."
+        raise LocalProfileError(f"Invalid gateway.json. {hint}") from None
+    except OSError:
+        raise LocalProfileError("Cannot read gateway.json. Check file permissions.") from None
 
 
 def provider_presets() -> list[ProviderPreset]:

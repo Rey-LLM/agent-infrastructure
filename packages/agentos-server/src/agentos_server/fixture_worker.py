@@ -24,7 +24,7 @@ from agentos_server.fixture import (
 from agentos_server.guards import frame_untrusted_memory
 from agentos_server.memory import MemoryStore
 from agentos_server.observability import TraceRepository
-from agentos_server.providers.config import ProviderError
+from agentos_server.providers.config import ProviderError, Route
 from agentos_server.providers.gateway import ModelGateway
 from agentos_server.scheduler import LEASE_MS, check_durable_approval, claim, finish, now_ms
 
@@ -32,6 +32,16 @@ from agentos_server.scheduler import LEASE_MS, check_durable_approval, claim, fi
 class DurableApproved:
     def authorized(self, node: Approval) -> bool:
         return True
+
+
+def _review_route(gateway: ModelGateway, agent: FixtureAgent) -> Route:
+    assert agent.model_route is not None
+    route = gateway.config.routes.get(agent.model_route)
+    if route is None:
+        raise StepFailure("model_route_denied")
+    if agent.memory_query and route.classification != "local":
+        raise StepFailure("model_egress_denied")
+    return route
 
 
 class GatewayBackedModel:
@@ -53,11 +63,7 @@ class GatewayBackedModel:
 
     async def review(self, agent: FixtureAgent, notes: str) -> list[Finding]:
         assert agent.model_route is not None
-        route_cfg = self._gateway.config.routes.get(agent.model_route)
-        if route_cfg is None:
-            raise StepFailure("model_route_denied")
-        if agent.memory_query and route_cfg.classification != "local":
-            raise StepFailure("model_egress_denied")
+        route_cfg = _review_route(self._gateway, agent)
         fields = {f"term_{idx}": "boolean" for idx in range(len(agent.required_terms))}
         term_legend = {f"term_{idx}": term for idx, term in enumerate(agent.required_terms)}
         envelope, signals = frame_untrusted_memory(
@@ -182,23 +188,22 @@ async def run_one(
 
         async def execute() -> None:
             try:
-                step_timeout = (
-                    35
-                    if isinstance(lease.node, FixtureAgent) and lease.node.model_route is not None
-                    else 10
-                )
+                step_timeout = 10
+                step_model: FixtureModel = model
+                if isinstance(lease.node, FixtureAgent) and lease.node.model_route is not None:
+                    # Reject a missing or forbidden route before invoking any tools.
+                    if gateway is None:
+                        raise StepFailure("gateway_unavailable")
+                    route = _review_route(gateway, lease.node)
+                    step_timeout = max(35, route.timeout_seconds + 5)
+                    step_model = GatewayBackedModel(
+                        gateway, engine, lease.key.workspace, lease.key.run_id, lease.node.id
+                    )
                 async with asyncio.timeout(step_timeout):
                     result = None
                     if isinstance(lease.node, FixtureAgent) and lease.node.tools:
                         broker = ToolBroker(engine, registry or ToolRegistry())
                         result = await broker.invoke(lease)
-                    step_model: FixtureModel = model
-                    if isinstance(lease.node, FixtureAgent) and lease.node.model_route is not None:
-                        if gateway is None:
-                            raise StepFailure("gateway_unavailable")
-                        step_model = GatewayBackedModel(
-                            gateway, engine, lease.key.workspace, lease.key.run_id, lease.node.id
-                        )
                     output = await evaluate(
                         lease.node,
                         lease.inputs,

@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import time
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -61,12 +62,26 @@ class Breaker:
     rate_limited_until: float = 0.0
     rate_limit_hits: int = 0
     last_error_code: str | None = None
-    recent_calls: list[_RateHold] = field(default_factory=list)
+    recent_calls: OrderedDict[_RateHold, None] = field(default_factory=OrderedDict)
+    recent_tokens: int = 0
 
     def _prune(self, now: float) -> None:
         cutoff = now - 60.0
-        if self.recent_calls:
-            self.recent_calls = [entry for entry in self.recent_calls if entry.started > cutoff]
+        while self.recent_calls:
+            oldest = next(iter(self.recent_calls))
+            if oldest.started > cutoff:
+                break
+            self.release(oldest)
+
+    def release(self, hold: _RateHold) -> None:
+        if hold in self.recent_calls:
+            del self.recent_calls[hold]
+            self.recent_tokens -= hold.tokens
+
+    def reconcile(self, hold: _RateHold, actual: int) -> None:
+        if hold in self.recent_calls:
+            self.recent_tokens += actual - hold.tokens
+            hold.tokens = actual
 
     def recent_rpm(self, now: float) -> int:
         self._prune(now)
@@ -85,13 +100,16 @@ class Breaker:
             return "rate_limit_cooldown", max(1, math.ceil(self.rate_limited_until - now))
         if tpm_limit is not None and tokens > tpm_limit:
             return "rate_limit_cooldown", 60
-        if (rpm_limit is not None and len(self.recent_calls) >= rpm_limit) or (
-            tpm_limit is not None
-            and sum(entry.tokens for entry in self.recent_calls) + tokens > tpm_limit
-        ):
-            oldest = min(entry.started for entry in self.recent_calls)
-            wait = max(1, math.ceil(60.0 - (now - oldest)))
-            return "rate_limit_cooldown", wait
+        excess_calls = len(self.recent_calls) + 1 - rpm_limit if rpm_limit else 0
+        excess_tokens = self.recent_tokens + tokens - tpm_limit if tpm_limit else 0
+        if excess_calls > 0 or excess_tokens > 0:
+            # Multiple holds may have to expire before a large request fits.
+            for entry in self.recent_calls:
+                excess_calls -= 1
+                excess_tokens -= entry.tokens
+                if excess_calls <= 0 and excess_tokens <= 0:
+                    wait = max(1, math.ceil(60.0 - (now - entry.started)))
+                    return "rate_limit_cooldown", wait
         if self.reopen_at > now or self.probing:
             wait = max(1, math.ceil(self.reopen_at - now)) if self.reopen_at > now else 1
             return "circuit_open", wait
@@ -114,7 +132,13 @@ class Breaker:
     def record_attempt(self, now: float, tokens: int = 0) -> _RateHold:
         self._prune(now)
         hold = _RateHold(now, tokens)
-        self.recent_calls.append(hold)
+        # Admissions normally arrive in monotonic order.
+        if self.recent_calls and next(reversed(self.recent_calls)).started > now:
+            ordered = sorted((*self.recent_calls, hold), key=lambda item: item.started)
+            self.recent_calls = OrderedDict.fromkeys(ordered)
+        else:
+            self.recent_calls[hold] = None
+        self.recent_tokens += tokens
         return hold
 
     def record(self, error: ProviderError | None) -> None:
@@ -503,8 +527,7 @@ class ModelGateway:
                     )
                 except BaseException:
                     breaker.probing = False
-                    if hold in breaker.recent_calls:
-                        breaker.recent_calls.remove(hold)
+                    breaker.release(hold)
                     raise
                 decoder = Decoder(provider.family, streaming)
                 start = time.monotonic()
@@ -546,7 +569,7 @@ class ModelGateway:
                     ):
                         incoming, outgoing = None, None
                     if incoming is not None and outgoing is not None:
-                        hold.tokens = incoming + outgoing
+                        breaker.reconcile(hold, incoming + outgoing)
                     usage = await _finish_settlement(
                         settle(
                             self.engine,

@@ -2,6 +2,14 @@
 
 The local server offers an opt-in, authenticated generation API. Release-review steps use the offline checklist unless their workflow explicitly selects a model route. Production credentials and paid traffic are unnecessary for the test lanes.
 
+## Check a local installation
+
+Run `agentos doctor --gateway` after saving the private configuration. This checks file permissions, syntax and routing without contacting a model or validating live credentials. Add `--json` for counts without endpoint or key names. Start `agentos serve --enable-gateway` and run `agentos models discover --require-local` in a second terminal. It returns a nonzero exit status if no configured local model is listed. Discovery leaves budgets untouched. A catalog match cannot establish structured output support.
+
+For OpenAI-compatible servers, use the full loopback chat completions URL. For example, `http://127.0.0.1:1234/v1/chat/completions` probes `/v1/models`. A path prefix before `/chat/completions` is preserved for discovery. Choose the exact configured model ID. For Ollama, an omitted tag can match `:latest`. The first 100 displayable IDs are returned and the full byte-limited catalog is checked for the configured ID.
+
+For slow local cold starts, choose a route `timeout_seconds` from 1 to 120. Local reads use the remaining route deadline. The workflow step allows at least 35 seconds and up to five seconds beyond a longer route deadline. Timeouts with uncertain delivery can retain the reservation.
+
 ## Configure a local model
 
 Start with the [local profile](quickstart.md). Put the following JSON in `gateway.json` inside its private directory. On Windows, create the file there to inherit its owner-only ACL. Change the model field to an installed Ollama model. Start the local model service separately.
