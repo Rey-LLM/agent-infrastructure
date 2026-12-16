@@ -1,12 +1,23 @@
 # AgentOS v0.1.0rc1 Release Readiness Report
 
-## Executive summary
+## Decision on 16 December 2026
 
-AgentOS remains a release candidate. The table records evidence by subsystem. A passing test count measures executed scenarios only. See [audit findings](AUDIT_REPORT.md) and [current verification](DEVELOPMENT_STATUS.md) for the environment and scope.
+**Ready for public evaluation as a release candidate.** Stable deployment approval remains open. The candidate uses Alembic head `0011_schedule_cron_and_indexes`. No migration was added in this review. See the [audit reconciliation](AUDIT_REPORT.md), [release notes](docs/releases/v0.1.0rc1.md) and [development status](DEVELOPMENT_STATUS.md).
 
-The Windows baseline reproduced 139 offline tests and 37 local service tests. The only opt-in live model test requires separate authorization. No executable Linux sandbox backend ships here. A sandbox marker alone does not establish execution evidence.
+### What ran
 
----
+| Check | Evidence and scope |
+| --- | --- |
+| Windows x64, SQLite | 184 offline tests passed per interpreter on Python 3.12.16 and 3.13.18, 52 deselected per run. Includes fenced workers, interruption recovery, restart, replay, approval and restore tests. |
+| PostgreSQL 17 and Qdrant | 51 passed, 185 deselected on disposable services. Includes hosted HTTP startup, workspace isolation, lease recovery and gateway accounting. |
+| Authentication | Local unauthenticated runs request returned 401. Hosted JWT and role checks, cross-workspace denials, public-key verification and restore checks passed. |
+| Local inference | An installed 24B model served by LM Studio on loopback completed [the review workflow](examples/free-gateway/workflow.json) twice in separate disposable profiles. Each found both terms and consumed one call. The repeat used 347 tokens and zero configured nanodollars. |
+| Restart and cost | After restart the successful run and checkpoint remained readable. A further request returned `429 budget_exhausted` under the one-call limit. This tests call persistence. Separate SQL tests cover monetary holds, contention and excessive counts. |
+| Chrome 159 | 2 of 2 Playwright journeys passed, including approval and denial, diagnosis, replay, narrow layouts and the gateway using loopback HTTP fixtures. |
+| Build and deployment | Both wheels and sdists built offline using files selected by the Docker allow-list. A clean Windows installation passed dependency validation, initialization, doctor and demo. Compose 5.8.1 validated the setup profile. Binary dependency resolution passed for Linux x86-64 and ARM64 in dry-run mode. |
+| GitHub Actions | [Run 49708873893](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49708873893) passed the four Ubuntu and Windows Python jobs and Ubuntu PostgreSQL on `8af0cc3`. The manual self-hosted lane was skipped. Actionlint 1.7.12 passed locally. Hosted execution was skipped on subsequent pushes. |
+
+The offline and browser matrix covered the audit fixes in `592c18c`. The deployment checks in `6dbff6b` passed on both Python versions. After the final routing correction in `cf25961`, the 72 affected offline tests passed again per interpreter, as did all 51 service tests, the loopback fallback demo and the clean package check. The real-model run and browser matrix preceded that correction. No paid provider was contacted.
 
 ## Requirement-by-requirement verification matrix
 
@@ -14,7 +25,7 @@ The Windows baseline reproduced 139 offline tests and 37 local service tests. Th
 | --- | --- | --- | --- |
 | **Phase 1: Local-first foundation & HTTP boundary** | Loopback-only listener, owner-only ACLs, private SQLite WAL, Alembic migrations (`0001`–`0011`), RFC 9457 errors, Host/Origin/proxy guards | Verified | `test_local_foundation.py`, `test_postgres_foundation.py` |
 | **Phase 2: Orchestration & durable DAG scheduler** | Bounded JSON/YAML workflow compiler, immutable scoped revisions, per-node leases/fences, conditional branches, collect/fail-fast joins, retries, worker crash recovery | Verified (SQLite + PG17) | `test_workflow_http.py`, `test_fixture_runs.py`, `test_scheduler.py` |
-| **Phase 3: Free & Budget Model Gateway & budget accounting** | Opt-in `--enable-gateway`, 6 wire families (OpenAI, Anthropic, Gemini, Ollama, `llama_cpp`, Compatible), routing modes (`configured`, `free_only`, `local_only`, `budget_controlled`, `quality_first`), unknown pricing never treated as free, `Retry-After` & `rpm_limit` health monitor, loopback-only capability discovery, dry-run routing explanations, SQL cost/usage analytics, curated presets, token preflight estimator, and opt-in workflow `model_route` integration with private-memory egress protection | Verified (synthetic HTTP + PG17); Live API spend gated | `test_providers.py`, `test_free_budget_gateway.py` |
+| **Phase 3: Free & Budget Model Gateway & budget accounting** | Opt-in `--enable-gateway`, 6 wire families (OpenAI, Anthropic, Gemini, Ollama, `llama_cpp`, Compatible), routing modes (`configured`, `free_only`, `local_only`, `budget_controlled`, `quality_first`), unknown pricing never treated as free, bounded `Retry-After` plus per-process RPM and TPM limits, loopback-only capability discovery, dry-run routing explanations, SQL cost/usage analytics, curated presets, token preflight estimator, and opt-in workflow `model_route` integration with private-memory egress protection | Local model, HTTP fixtures and PG17 tested. Remote billing unverified. | `test_providers.py`, `test_free_budget_gateway.py` |
 | **Phase 4: Private memory, session state & Qdrant** | Actor-scoped SQL memory with TTL/revocation, optimistic session revisions + history, lexical retrieval, optional Qdrant vector projection with live SQL re-check & outage fallback | Verified (SQLite + PG17 + live Qdrant) | `test_memory.py` (including real Qdrant outage/restart/reindex tests) |
 | **Phase 5: Tool broker, trusted plugins & MCP** | Fenced broker receipts, idempotent markers, explicitly activated plugins, official `mcp` SDK client & server (stdio + authenticated loopback Streamable HTTP `/mcp`), 8 read-only MCP tools, 3 MCP resources, 1 MCP prompt, JSON Schema validation, schema drift denial, revocation, disconnect recovery | Verified (SQLite + PG17) | `test_tool_broker.py`, `test_plugins.py`, `test_mcp.py`, `examples/plugin/smoke.py` |
 | **Phase 6: Durable approvals, artifacts & sandbox** | Durable `Approval(mode="durable")` gates across restarts, audit trail, expiry handling, approval-gated `publish_report` SHA-256 artifacts (`--enable-artifacts`), fail-closed `PolicyEnforcedSandbox` with null-byte/path-traversal/network/allowlist checks, dry-run `/api/v1/sandbox/check`, Linux `bwrap` argv builder | Verified (SQLite + PG17); Live Linux bwrap host gated | `test_security_approvals.py`, `test_hardening_security.py` |
@@ -34,16 +45,22 @@ The following checks remain open before a stable release.
 
 1. **Live Model Provider Smoke (`requires_live_provider`)**: `test_configured_live_smoke` was intentionally not executed to avoid unauthorized paid API spend. Run once with explicit operator budget authorization (`AGENTOS_LIVE_SMOKE=enabled`, `AGENTOS_LIVE_CONFIG=<one-call-capped-config>`).
 2. **Linux sandbox execution**. The provided backend always denies execution. An argument builder and policy checks are covered. Implement an executor and verify isolation, resource limits and cleanup on a provisioned Linux host before running untrusted programs.
-3. **Cross-Platform CI Verification (Linux & macOS)**: All verification in this checkout ran on Windows x64 (CPython 3.12.16). Execute the offline suite, PostgreSQL + Qdrant service lane, and `Dockerfile` container build on Linux x64/arm64 and macOS before tagging `v0.1.0`.
+3. **Platform and container runtime.** Verify the exact candidate revision on Linux and macOS. Build the image and test the [Compose stack](docs/deployment.md) on Docker Engine for startup, readiness, unauthenticated denial and restart. Linux dependency resolution alone cannot verify runtime behavior.
 4. **Vector Embeddings**: The built-in `TermEmbeddings` uses deterministic 128-dimensional word hashing (no neural semantic embedding model) and one projector per local profile. Semantic embedding providers remain an opt-in future extension.
 5. **Browser coverage**. Local Chrome 159 on Windows passed both [browser journeys](docs/dashboard.md) (including 390px narrow viewport checks and the Free & Budget Model Gateway studio). Other engines, real mobile devices, and self-hosted CI execution remain unverified.
 
 ---
 
+### Operational limits
+
+Provider RPM and TPM counters are local to one gateway process. The SQL workspace cap is shared. Unexpected termination can leave a conservative reservation. Prices are operator-supplied and usage relies on provider reports. The local inference check provides no evidence about public provider billing or rate-limit behavior. The Compose sample shares a privileged database role and is intended for isolated evaluation.
+
 ## Reproducible verification commands
 
 ```powershell
-# 1. Static checks (lint, format, strict mypy, UI JS syntax, diff check)
+# 1. Static checks after the locked setup in CONTRIBUTING.md
+uv lock --check
+actionlint .github/workflows/ci.yml
 uv run --locked --all-packages ruff check .
 uv run --locked --all-packages ruff format --check .
 uv run --locked --all-packages mypy packages
@@ -61,6 +78,10 @@ uv run --locked --all-packages python scripts/test_postgres.py --bin "<path-to-p
 npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
 npm test --prefix tests/browser
 
-# 5. Isolated wheel build & plugin smoke test
-# See examples/plugin/README.md for exact PowerShell steps
+# 5. Distribution builds and isolated loopback example
+uv build --package agentos-client --out-dir dist
+uv build --package agentos-server --out-dir dist
+uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py
 ```
+
+The example uses mock loopback endpoints. To reproduce the separate inference check, use an installed local model with structured output, a private [gateway configuration](docs/model-gateway.md) and the `free-review` route in [workflow.json](examples/free-gateway/workflow.json). Restrict the route to the loopback provider, set both token prices to zero, use a 4096-token context and workspace token limit, set `max_calls` to 1 and `max_cost_nanos` to 0. Publish and submit the workflow on a new profile with `--enable-gateway`. Reopen that profile after restarting the server, inspect the checkpoint and budget, and verify the second model request returns 429.

@@ -4,7 +4,7 @@ This example connects AgentOS workflows to local **Ollama** and **llama.cpp** (`
 
 ## Option A: One-command self-contained demo (zero setup required)
 
-Run the standalone script below to launch a temporary local mock Ollama + `llama.cpp` server and a disposable AgentOS profile, exercising presets, loopback discovery, all four routing modes (including unknown-pricing rejection), token preflight, automatic `429 Retry-After` fallback during a real workflow run, SQL analytics, and safe offline replay:
+This command starts temporary mock endpoints for Ollama and `llama.cpp` and a disposable AgentOS profile. It exercises four of the five routing modes, token estimation, fallback after a `429` response, SQL analytics and offline replay. With the zero-dollar cap, even `quality_first` excludes paid candidates whose reservation would exceed the limit.
 
 ```console
 uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py

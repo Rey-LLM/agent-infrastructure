@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Release candidate corrections
+
+- Check full-window reservations against configured budgets before ranking model routes. Reserve RPM and TPM slots before awaiting storage. Keep bounded holds on invalid usage and finish settlement on cancellation.
+- Reject site-local IPv6 destinations for public providers, verify bundle permission metadata and improve secret masking. Handle provider stream variants and HTTP-date retry delays.
+- Fix stale dashboard responses, session revisions, exact cost display, clipboard errors, output selection, trace visibility and keyboard navigation within the existing interface.
+- Include package READMEs in the Docker build context and validate the Compose setup profile. See the [audit](AUDIT_REPORT.md) for the finding-by-finding review.
+
+### Earlier candidate changes
+
 - Redesign the local Web Control Plane and establish a documented design system ([DESIGN.md](DESIGN.md)) with matching precision-carbon SVG brand identity (`docs/images/agentos.svg`, `docs/images/banner.svg`): dual Carbon Dark / Architectural Paper Light themes, collapsible sidebar (`[`), `Ctrl+K` Command Palette, accessible `<dialog>` confirmations, 3-pane Visual Workflow Studio IDE (pan/zoom, Canvas/Split/JSON switcher, live node lint, tabbed inspector), 3-pane synchronized Execution Debugger (clickable DAG highlighting across Attempts, Diagnosis, Trace Waterfall, Events & Tools), and Free & Budget Model Gateway real SQL-ledger SVG usage bar chart and capability-filtered catalog; verified across 3 visual Chrome Playwright passes at `1440px`, `1280px`, `768px`, and `390px`.
 - Add `docs/releases/v0.1.0rc1.md` with public release notes, GitHub repository metadata, and release verification evidence; add complete PyPI/package metadata (`[project.urls]`, `keywords`, `classifiers`, package READMEs) to `agentos-client` and `agentos-server`.
 - Add a self-contained zero-credit Free & Local Model Gateway demo (`examples/free-gateway/demo_local_gateway.py`), make `examples/sdk-quickstart/quickstart.py` idempotent across repeated runs on the same local profile, and include diagnosis and flight recorder output in `examples/approval-workflow/run_example.py`.

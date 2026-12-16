@@ -21,7 +21,7 @@
   <a href="#visual-control-plane">Screenshots</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
   <a href="#practical-examples">Examples</a> &middot;
-  <a href="#transparent-limitations--security-boundaries">Limitations</a> &middot;
+  <a href="#transparent-limitations--open-release-gates">Limitations</a> &middot;
   <a href="#contributing">Contributing</a>
 </p>
 
@@ -29,28 +29,28 @@
 
 ## Overview
 
-Building an AI agent prototype takes minutes. Operating one reliably — knowing **why** a step failed, pausing safely for **human signoff** before a write, **replaying** an incident offline without repeating side effects, or routing across **Ollama, `llama.cpp`, and free-tier APIs** without surprise bills — is where most agent stacks break down.
+**AgentOS v0.1.0rc1** runs Python agent workflows locally with SQLite or in hosted mode with PostgreSQL and JWT authentication. It records each node attempt, human decision and checkpoint so you can inspect a failed run and choose where to resume. The built-in demo needs no model credentials.
 
-**AgentOS** is an Apache-2.0 Python control plane that runs on one laptop with SQLite (and scales to PostgreSQL + JWT/RBAC in hosted mode) with **zero paid API credits required** to install, explore, evaluate, and debug real multi-agent DAG workflows.
+This is a **release candidate** for evaluation. See [release notes](docs/releases/v0.1.0rc1.md) and [verification and open gates](RELEASE_READINESS.md) before deployment.
 
 ---
 
 ## Why AgentOS?
 
-| Developer Problem | Common Pitfall in Agent Stacks | How AgentOS Handles It |
-| --- | --- | --- |
-| **Trying a workflow locally** | Requires cloud API keys, vector DBs, and containers before run #1. | `agentos init && agentos demo` runs a real 2-agent DAG on local SQLite with **$0 API spend**. |
-| **Debugging a failed or interrupted run** | Re-running from a checkpoint re-executes downstream writes or calls paid models again. | **Offline Replay** compares recorded vs replayed steps with zero side effects and explicit `incomplete` flags (`uncaptured_memory`, `uncaptured_model_output`, `uncaptured_tool_output`). **Run Diagnosis** pinpoints the first failing node and safe pre-failure fork checkpoint; **Flight Recorder** exports a secret-redacted SHA-256 JSON bundle. |
-| **Human-in-the-loop safety** | Approval state disappears on restart or carries over silently onto forked retries. | Durable `Approval` nodes survive restarts in SQL, gate SHA-256 `publish_report` artifacts, and **never transfer prior approval consent** onto a checkpoint fork. |
-| **Free & budget model routing** | Missing prices get treated as `$0`; rate limits stall workflows with opaque retries. | **Unknown pricing (`price: null`) is never treated as free.** Routing modes (`free_only`, `local_only`, `budget_controlled`, `quality_first`) enforce SQL nanodollar holds, `Retry-After` / `rpm_limit` cooldown fallbacks, dry-run explanations, and loopback discovery for Ollama & `llama.cpp`. |
-| **Credential & memory leakage** | Secrets slip into memory stores, trace attributes, or public model prompts. | Persisted inputs and portable bundles reject recognizable credentials (`422 secret_detected`); PEM blocks and keys are redacted from traces, approvals, and flight recorders; private workflow memory is blocked from `public` model routes (`model_egress_denied`). |
-| **Heavy SDK lock-in** | Client packages pull in server frameworks, DB drivers, and LLM SDKs. | `agentos-client` has **one runtime dependency (`pydantic`)**, provides sync & async clients plus the full `agentos` CLI, and denies remote plain-HTTP credentials and HTTP 3xx redirects. |
+| Task | How AgentOS handles it |
+| --- | --- |
+| Try a workflow locally | `agentos init` and `agentos demo` run two deterministic checklist agents. |
+| Diagnose and resume a run | Inspect the first failure and export a redacted flight recorder. Offline replay marks missing data as incomplete. A checkpoint fork creates a new live run. |
+| Require signoff before a write | Durable approvals survive restarts. A fork requires its own approval before publishing a report. |
+| Limit model use | Compare routes with a dry run, then enforce shared call, token and cost limits in SQL. Unknown prices are excluded from capped routes. |
+| Protect credentials and private memory | Recognizable secrets are rejected on covered writes. Workflow steps cannot send private memory to public routes. Review exports before sharing. |
+| Integrate a Python application | The sync and async SDK depends only on Pydantic. The client refuses remote plain-HTTP credentials and redirects. |
 
 ---
 
 ## Quick Start (Zero API Credits Required)
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from the repository root:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the repository root.
 
 ```console
 uv python install 3.12.16
@@ -60,7 +60,7 @@ uv run --locked --all-packages agentos doctor --profile local
 uv run --locked --all-packages agentos demo --profile local
 ```
 
-Verified output on a fresh local profile:
+A fresh local profile produces output like this.
 
 ```text
 Local profile ready at schema 0011_schedule_cron_and_indexes.
@@ -89,7 +89,7 @@ uv run --locked --all-packages agentos serve --profile local --enable-ui --enabl
 uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py
 ```
 
-This self-contained script starts a temporary loopback mock Ollama + `llama.cpp` server and a disposable AgentOS gateway, demonstrating loopback discovery, all 4 routing modes (including unknown-pricing rejection), token compaction estimation, automatic `429 Retry-After` fallback during a real workflow run, SQL cost/fallback analytics (`$0.000000000`), and zero-egress offline replay.
+This self-contained script starts a temporary loopback mock Ollama + `llama.cpp` server and a disposable AgentOS gateway, demonstrating loopback discovery, four of the five routing modes (including unknown-pricing rejection), token compaction estimation, automatic `429 Retry-After` fallback during a real workflow run, SQL cost/fallback analytics (`$0.000000000`), and zero-egress offline replay.
 
 ---
 
@@ -105,7 +105,9 @@ Opt in with `--enable-gateway` and a private `gateway.json` inside your profile 
 | **`quality_first`** | Ranks eligible candidates by declared `quality_tier` (`high` > `standard` > `economy`), then context window, while still honoring classification, capability, rate-limit, and SQL budget checks. |
 | **`configured`** | Preserves exact operator-defined candidate order (default for backward compatibility). |
 
-Key gateway inspection commands (`agentos models ...`):
+For priced models the gateway reserves the input cost of the full context window plus the cost of the requested output before dispatch. An estimate may be smaller than the required hold. Provider request and token limits apply per gateway process. SQL workspace limits apply across workers. Missing usage or abrupt termination can leave a hold in place.
+
+With the gateway enabled, inspect routes and usage from the CLI.
 
 ```console
 uv run --locked --all-packages agentos models presets     # Browse Ollama, llama.cpp, OpenRouter :free, Groq, Gemini templates
@@ -239,7 +241,7 @@ Every example below runs locally without paid API keys:
 | Example | What It Demonstrates | Command |
 | --- | --- | --- |
 | [examples/release-review](examples/release-review/README.md) | Bundled offline 2-agent checklist DAG + join in SQLite | `uv run --locked --all-packages agentos demo --profile local` |
-| [examples/free-gateway](examples/free-gateway/README.md) | End-to-end local Ollama/`llama.cpp` gateway demo: presets, discovery, all 4 routing modes, `429 Retry-After` fallback, SQL analytics, offline replay | `uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py` |
+| [examples/free-gateway](examples/free-gateway/README.md) | Mock Ollama and `llama.cpp` endpoints exercise discovery, four routing modes, `429` fallback, SQL analytics and offline replay | `uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.py` |
 | [examples/approval-workflow](examples/approval-workflow/README.md) | Durable approval gate, SHA-256 `publish_report` artifact, offline replay, diagnosis & flight recorder | `uv run --locked --all-packages python examples/approval-workflow/run_example.py --port 8765` |
 | [examples/offline-regression](examples/offline-regression/compare.py) | Catching a dropped checklist term via offline evaluation comparison (`delta = -0.5`) | `uv run --locked --all-packages python examples/offline-regression/compare.py --port 8765` |
 | [examples/sdk-quickstart](examples/sdk-quickstart/README.md) | Repeatable SDK tour: templates, private memory, optimistic state, cron schedule, diagnosis, sandbox policy check, metrics | `uv run --locked --all-packages python examples/sdk-quickstart/quickstart.py --port 8765` |
@@ -258,21 +260,26 @@ Every example below runs locally without paid API keys:
 
 ## Verified Capabilities & Transparent Limitations
 
-### Locally Verified Gates (`v0.1.0rc1`, Windows x64, CPython 3.12.16)
+### Local release checks on 16 December 2026
 
-- **Offline test suite**: **168 passed** (SQLite 3.55.0, Phases 1–12, Free & Budget Gateway, flight recorder, templates, security guards, SDK/CLI, UI CSP).
-- **Disposable PostgreSQL 17 + Qdrant service lane**: **47 passed** (migrations `0001`–`0011`, leases, crash recovery, gateway SQL budget/analytics, live Qdrant outage/restart/reindex, hosted multi-tenant JWT/RBAC isolation).
-- **Playwright Chrome 159 browser E2E**: **2/2 passed** (including 8-request initial load budget, Light/Dark themes, Command Palette `Ctrl+K`, accessible `<dialog>` confirmations, synchronized Execution Debugger DAG & Trace Waterfall, zero horizontal overflow across `1280px` laptop / `768px` tablet / `390px` mobile across all 8 views, approval/denial/fork/diagnosis journey, and Free & Budget Model Gateway with real SQL usage bar chart and capability filters).
-- **Static & packaging checks**: `ruff check`, `ruff format --check`, strict `mypy packages` (61 files, 0 errors), `node --check`, `uv lock --check`, wheel builds (`agentos-client` sole dependency `pydantic`), and all 6 runnable examples verified.
+| Check | Result |
+| --- | --- |
+| Windows offline suite | 184 passed on each of CPython 3.12.16 and 3.13.18 |
+| Disposable PostgreSQL 17 and Qdrant | 51 passed, including lease recovery, tenant isolation and budget accounting |
+| Chrome 159 | Both Playwright journeys passed across desktop and narrow layouts |
+| Real local inference | One 24B model call through LM Studio completed the review workflow. The next request after restart returned `429 budget_exhausted` under a one-call cap. |
+| Distribution | Both wheels installed in a fresh environment. Profile initialization, diagnostics and the demo passed. |
+
+See [release readiness](RELEASE_READINESS.md) for the exact scope, follow-up checks and earlier GitHub Actions run.
 
 ### Transparent Limitations & Open Release Gates
 
 AgentOS is currently a **release candidate (`v0.1.0rc1`)** with no claimed external production adoption. The following boundaries remain explicitly open before `v0.1.0` GA (see [RELEASE_READINESS.md](RELEASE_READINESS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md)):
 
-1. **Heuristic prompt-injection detection is defense-in-depth, not complete security.** Untrusted notes and memory forwarded to models are wrapped with per-request boundary nonces and data-only notices, and heuristic indicators emit sanitized trace spans, but models can still be influenced by untrusted content.
+1. **Guardrails have limits.** Models can follow malicious instructions in retrieved content. Secret detection is heuristic. Review inputs and exported records before sharing them.
 2. **Untrusted code execution remains disabled (fail-closed).** `PolicyEnforcedSandbox` validates commands, paths, timeouts, and network flags and constructs Linux isolation arguments, but always returns `sandbox_unavailable` until a real Linux isolation executor is implemented and verified on Linux.
 3. **Live paid model providers are opt-in and not called in automated CI.** Automated gateway tests use synthetic local HTTP fixtures so zero paid API spend occurs without explicit operator authorization (`AGENTOS_LIVE_SMOKE=enabled`).
-4. **Cross-platform & container runtime verification.** Local test runs executed on Windows x64; GitHub Actions CI is configured for `ubuntu-latest` and `windows-latest`, and Docker Compose container builds require verification on a host with Docker.
+4. **Container and platform checks remain open.** Compose configuration validation and Linux wheel resolution passed. The image build, container startup, final Linux revision and macOS remain unverified.
 5. **Vector embeddings.** Built-in `TermEmbeddings` uses deterministic 128-dimensional word hashing for offline reproducibility rather than neural semantic embeddings.
 
 ---
