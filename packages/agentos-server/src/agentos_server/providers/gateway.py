@@ -283,29 +283,37 @@ class ModelGateway:
                 if provider.price is not None
                 else None
             )
-            if (
-                effective_mode == "budget_controlled" or self.config.max_cost_nanos is not None
-            ) and provider.price is None:
+            workspace_cap = self.config.max_cost_nanos
+            if provider.price is None and (
+                effective_mode == "budget_controlled"
+                or workspace_cap is not None
+                or request.max_cost_nanos is not None
+            ):
                 _skip("unpriced_route", estimated_input=estimated)
                 last_error = ProviderError("unpriced_route")
                 continue
-            if request.max_cost_nanos is not None:
-                if estimated_cost is None:
-                    _skip("unpriced_route", estimated_input=estimated)
-                    last_error = ProviderError("unpriced_route")
-                    continue
-                assert provider.price is not None
-                if (
-                    provider.price.cost(provider.context_tokens, request.max_output_tokens)
-                    > request.max_cost_nanos
-                ):
-                    _skip(
-                        "request_budget_exceeded",
-                        estimated_input=estimated,
-                        estimated_cost=estimated_cost,
-                    )
-                    last_error = ProviderError("budget_exhausted")
-                    continue
+            # Exclude impossible holds before ranking. SQL still checks the current
+            # workspace balance under lock and aborts on concurrent exhaustion.
+            hold_cost = (
+                provider.price.cost(provider.context_tokens, request.max_output_tokens)
+                if provider.price is not None
+                else None
+            )
+            reason = None
+            if (
+                request.max_cost_nanos is not None
+                and hold_cost is not None
+                and hold_cost > request.max_cost_nanos
+            ):
+                reason = "request_budget_exceeded"
+            elif provider.context_tokens > self.config.max_tokens or (
+                workspace_cap is not None and hold_cost is not None and hold_cost > workspace_cap
+            ):
+                reason = "workspace_budget_exceeded"
+            if reason:
+                _skip(reason, estimated_input=estimated, estimated_cost=estimated_cost)
+                last_error = ProviderError("budget_exhausted")
+                continue
             blocked, cooldown = self.breakers[name].check_state(
                 now,
                 rpm_limit=provider.rpm_limit,

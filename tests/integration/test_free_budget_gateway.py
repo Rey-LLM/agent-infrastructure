@@ -254,12 +254,32 @@ async def test_routing_modes_and_unknown_pricing_never_free(engine, workspace):
     res_q = await gateway.generate(workspace, quality_req, uuid4().hex)
     assert res_q.provider == "paid_premium"
 
-    # Tight workspace budget still blocks high-cost worst-case full-window reservation.
-    tight_gateway = ModelGateway(engine, _multi_tier_config(max_cost_nanos=50_000_000), transport)
-    with pytest.raises(ProviderError, match="budget_exhausted"):
+    # The full-window hold cannot fit even an unused workspace. Skip that
+    # candidate before sorting in both the dry run and the live dispatch.
+    tight = _multi_tier_config(max_cost_nanos=50_000_000)
+    tight_gateway = ModelGateway(engine, tight, transport)
+    tight_plan = tight_gateway.explain(quality_req)
+    assert tight_plan.selected_provider == "free_cloud"
+    reasons = {d.provider: d.reason for d in tight_plan.decisions}
+    assert reasons["paid_premium"] == "workspace_budget_exceeded"
+    assert (
         await tight_gateway.generate(workspace, quality_req, uuid4().hex)
+    ).provider == "free_cloud"
 
-    assert seen == ["qwen2.5-local", "qwen2.5-local", "gpt-4.1"]
+    zero = ModelGateway(engine, _multi_tier_config(max_cost_nanos=0), transport)
+    zero_plan = zero.explain(quality_req)
+    assert zero_plan.selected_provider == "free_cloud"
+    assert all(d.is_free for d in zero_plan.decisions if d.status != "skipped")
+
+    paid_only = tight.model_dump(mode="json")
+    paid_only["routes"]["mixed"]["candidates"] = ["paid_premium"]
+    denied = ModelGateway(
+        engine, GatewayConfig.model_validate_json(json.dumps(paid_only)), transport
+    )
+    with pytest.raises(ProviderError, match="budget_exhausted"):
+        await denied.generate(workspace, quality_req, uuid4().hex)
+
+    assert seen == ["qwen2.5-local", "qwen2.5-local", "gpt-4.1", "llama-3.3-70b:free"]
 
 
 @pytest.mark.asyncio

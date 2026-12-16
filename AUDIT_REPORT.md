@@ -6,7 +6,7 @@ The Gemini handoff reported **19** issues. Its detailed report against the code 
 
 | ID | Finding verified in the baseline | Resolution and regression coverage |
 | --- | --- | --- |
-| 1.1 | Dry run could select an unpriced candidate with a workspace cap. | Skip it before dispatch and continue to a priced candidate. Both request and SQL checks require room for the full hold. |
+| 1.1 | Dry run could select an unpriced candidate with a workspace cap. | Skip it before dispatch and continue to a priced candidate. Both request and SQL checks require room for the full hold. The release demo also exposed a priced model selected under a zero-dollar cap. Planning now skips impossible holds before ranking, including in `quality_first`. |
 | 1.2 | Concurrent calls could pass the same RPM slot. | Record the slot before awaiting SQL, release it on failed admission and use the earliest expiry. |
 | 1.3 | Provider failures could clear circuit history. | Count provider outages and clear history on success. |
 | 1.4 | The configured TPM bound was unused. | Reserve estimated input plus maximum output locally for a rolling minute and reconcile known counts. |
