@@ -114,6 +114,21 @@ def test_sandbox_argument_sanitization_and_bwrap_builder() -> None:
         SandboxPolicy(allow_network=False),
     )
     assert "--unshare-net" in argv
+    assert "--disable-userns" in argv
+    assert argv[argv.index("--cap-drop") + 1] == "ALL"
+    assert argv[argv.index("--remount-ro") + 1] == "/"
+    assert int(argv[argv.index("--size") + 1]) <= 16 * 1024**2
+    assert "/usr" not in argv
+    permissive = SandboxPolicy(allow_network=True)
+    assert "--unshare-net" in build_linux_bwrap_argv(
+        SandboxRequest(command="/usr/bin/python3"), permissive
+    )
+    for bad_request in (
+        SandboxRequest(command="/bin/sh"),
+        SandboxRequest(command="/usr/bin/python3", network=True),
+    ):
+        with pytest.raises(SandboxPolicyError):
+            build_linux_bwrap_argv(bad_request, permissive)
     assert "--die-with-parent" in argv
     assert "--clearenv" in argv
     assert "--tmpfs" in argv

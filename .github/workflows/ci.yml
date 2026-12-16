@@ -41,6 +41,14 @@ jobs:
           uv run --locked --all-packages mypy packages
           node --check packages/agentos-server/src/agentos_server/ui/app.js
           git diff --check
+      - name: Check Linux sandbox isolation with a fixed probe
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12.16'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          uv run --locked --all-packages pytest -q tests/integration/test_linux_isolation.py
+
       - name: Offline test suite
         shell: bash
         run: |

@@ -63,6 +63,9 @@ class SandboxBackend(Protocol):
 
 def build_linux_bwrap_argv(request: SandboxRequest, policy: SandboxPolicy) -> list[str]:
     """Build a hardened Linux bubblewrap command line with network/filesystem isolation."""
+    PolicyEnforcedSandbox(policy).validate(request)
+    if request.network or not policy.read_only_rootfs:
+        raise SandboxPolicyError("Linux isolation requires a read-only root and no network")
     argv = [
         "/usr/bin/bwrap",
         "--die-with-parent",
@@ -72,40 +75,45 @@ def build_linux_bwrap_argv(request: SandboxRequest, policy: SandboxPolicy) -> li
         "--unshare-ipc",
         "--unshare-uts",
         "--unshare-cgroup",
+        "--unshare-net",
+        "--disable-userns",
+        "--cap-drop",
+        "ALL",
+        "--ro-bind",
+        "/usr/bin",
+        "/usr/bin",
+        "--ro-bind",
+        "/usr/lib",
+        "/usr/lib",
+        "--ro-bind-try",
+        "/lib",
+        "/lib",
+        "--ro-bind-try",
+        "/lib64",
+        "/lib64",
+        "--size",
+        str(min(16, policy.max_memory_mb // 4) * 1024 * 1024),
+        "--tmpfs",
+        "/tmp",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--remount-ro",
+        "/",
+        "--chdir",
+        "/tmp",
+        "--clearenv",
+        "--setenv",
+        "PATH",
+        "/usr/bin",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--",
+        request.command,
+        *request.args,
     ]
-    if not policy.allow_network:
-        argv.append("--unshare-net")
-    argv.extend(
-        [
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind-try",
-            "/lib",
-            "/lib",
-            "--ro-bind-try",
-            "/lib64",
-            "/lib64",
-            "--tmpfs",
-            "/tmp",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--chdir",
-            "/tmp",
-            "--clearenv",
-            "--setenv",
-            "PATH",
-            "/usr/bin",
-            "--setenv",
-            "HOME",
-            "/tmp",
-            "--",
-            request.command,
-            *request.args,
-        ]
-    )
     return argv
 
 
@@ -114,6 +122,8 @@ class UnprovisionedLinuxSandbox:
 
     def status(self) -> SandboxStatus:
         backend = os.environ.get("AGENTOS_SANDBOX_BACKEND", "none")
+        if backend not in {"bubblewrap", "container", "none"}:
+            backend = "unknown"
         if sys.platform != "linux":
             return SandboxStatus(
                 backend=backend,
@@ -126,11 +136,10 @@ class UnprovisionedLinuxSandbox:
                 available=False,
                 reason="No verified Linux isolation backend is configured",
             )
-        return SandboxStatus(
-            backend=backend,
-            available=False,
-            reason="Sandbox verification gate must be enabled explicitly by the host operator",
-        )
+        reason = "Execution disabled. No verified resource and process isolation backend ships yet."
+        if backend == "bubblewrap" and not os.access("/usr/bin/bwrap", os.X_OK):
+            reason = "Execution disabled. The Linux bubblewrap prerequisite is missing."
+        return SandboxStatus(backend=backend, available=False, reason=reason)
 
     async def run(self, request: SandboxRequest, policy: SandboxPolicy) -> SandboxResult:
         raise SandboxUnavailableError(self.status().reason)

@@ -56,7 +56,9 @@ Durable `Approval` nodes (`mode: "durable"`) pause execution in SQL (`waiting_ap
 
 Side-effecting tools with effect class `workspace_artifact` (such as `publish_report`) require a durable approval ancestor in the workflow DAG and a verified `approved` record in SQL at both dispatch and receipt commit. Artifacts are scoped to the workspace, content-hashed (SHA-256), and deduplicated by logical `operation_id` across retries.
 
-Untrusted code execution uses a fail-closed sandbox policy interface (`SandboxPolicy`, `LocalSandboxExecutor`). Execution requires an explicitly provisioned Linux isolation backend with bounded CPU, memory, timeout, and disabled network egress. On unsupported or unprovisioned hosts (including Windows), sandbox execution always denies with `sandbox_unavailable` without spawning host processes.
+Untrusted code execution uses a fail-closed sandbox policy interface (`SandboxPolicy`, `PolicyEnforcedSandbox`). Execution requires an explicitly provisioned Linux isolation backend with bounded CPU, memory, timeout, and disabled network egress. On unsupported or unprovisioned hosts (including Windows), sandbox execution always denies with `sandbox_unavailable` without spawning host processes.
+
+The Linux CI probe runs only a fixed, repository-owned test under bubblewrap as a non-root user. It checks namespace separation, capabilities, environment scrubbing, a read-only system tree, private scratch space and per-process limits. No HTTP request, plugin or workflow supplies code to the probe. It grants no runtime authorization. A future executor still needs aggregate resource limits, syscall policy, bounded output and reliable descendant cleanup on timeout or cancellation. Never relax a host namespace or AppArmor policy to make the probe pass.
 
 ## Opt-in local web dashboard
 

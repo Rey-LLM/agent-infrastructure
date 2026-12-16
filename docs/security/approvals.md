@@ -26,3 +26,5 @@ Inspect published artifacts via `GET /api/v1/artifacts` and `GET /api/v1/artifac
 ## Fail-closed sandbox boundary
 
 Untrusted execution uses `PolicyEnforcedSandbox` with bounded CPU, memory, timeout, disabled network egress, and an explicit command allowlist. Query `GET /api/v1/sandbox/status` to inspect backend availability. On Windows and unprovisioned hosts, sandbox execution always fails closed with `sandbox_unavailable` without spawning host processes.
+
+On a disposable Linux host with bubblewrap and util-linux installed, run `uv run --locked --all-packages pytest -q tests/integration/test_linux_isolation.py` as a non-root user. The test accepts no untrusted program. It verifies the generated isolation arguments with a fixed Python probe and per-process limits. Runtime execution remains disabled on every platform, including hosts where this test passes. The remaining gates are in the [threat model](threat-model.md).

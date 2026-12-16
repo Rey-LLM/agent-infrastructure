@@ -2,7 +2,7 @@
 
 ## Candidate follow-up
 
-Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. Await the hosted runtime result. Migration head remains `0011_schedule_cron_and_indexes`.
+Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. [Ubuntu Compose](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49783795768) passed the full deployment and restart check. The next check is the fixed Linux isolation probe. Both local sandbox policy tests passed, and the Linux probe correctly skipped on Windows. No runtime executor is enabled. Migration head remains `0011_schedule_cron_and_indexes`.
 
 ## Release candidate checks on 2026-12-16
 
