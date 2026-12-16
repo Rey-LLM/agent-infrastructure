@@ -31,6 +31,6 @@ npm test --prefix tests/browser
 
 On Windows PowerShell with restricted script execution policy, invoke `npm.cmd` instead of `npm`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs lint, formatting, mypy, UI syntax validation, and the full offline test suite on `ubuntu-latest` and `windows-latest` across Python 3.12 and 3.13, plus a disposable PostgreSQL service lane on `ubuntu-latest`. An optional manual `workflow_dispatch` job also targets a self-hosted Windows x64 runner labeled `agentos-foundation`.
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, formatting, mypy, UI syntax validation, and the full offline test suite on `ubuntu-latest` and `windows-latest` across Python 3.12 and 3.13, plus a disposable PostgreSQL service lane on `ubuntu-latest`. A Linux Docker job runs `bash scripts/test_compose.sh` from the repository root. To reproduce, use a disposable Docker Engine host with Compose, OpenSSL, curl and port 8765 free. The script generates temporary credentials and cleans up its unique project and database volume. An optional manual `workflow_dispatch` job also targets a self-hosted Windows x64 runner labeled `agentos-foundation`.
 
 Please follow the [community conduct](CODE_OF_CONDUCT.md) guidelines and report security vulnerabilities privately under [SECURITY.md](SECURITY.md).

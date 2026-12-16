@@ -46,6 +46,17 @@ jobs:
         run: |
           uv run --locked --all-packages pytest -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"
 
+  compose:
+    name: Linux Compose deployment and restart
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Build, migrate and verify disposable stack
+        run: bash scripts/test_compose.sh
+
   postgres:
     name: Disposable PostgreSQL service lane (ubuntu-latest)
     runs-on: ubuntu-latest

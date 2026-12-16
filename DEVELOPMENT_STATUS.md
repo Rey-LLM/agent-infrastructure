@@ -1,5 +1,9 @@
 # Development status
 
+## Candidate follow-up
+
+Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. Await the hosted runtime result. Migration head remains `0011_schedule_cron_and_indexes`.
+
 ## Release candidate checks on 2026-12-16
 
 Continued from `8af0cc3`, including the Gemini gateway, workflows, docs and dashboard. The [audit reconciliation](AUDIT_REPORT.md) tracks 24 numbered findings in the detailed report behind the 19-item summary. Backend changes cover 1.1–4.6 plus secret masking and preflight depth. The offline provider, free-budget and flight-recorder suites passed 72 tests. Seven focused hardening checks passed. The disposable PostgreSQL and Qdrant lane passed 51 tests. See [contributing](CONTRIBUTING.md) for local commands. Schema remains `0011_schedule_cron_and_indexes`.
