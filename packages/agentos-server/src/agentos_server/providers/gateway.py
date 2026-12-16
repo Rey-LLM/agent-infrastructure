@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -32,6 +32,27 @@ Transport = Callable[[Provider, dict[str, Any], bool, float], AsyncGenerator[dic
 QUALITY_RANK = {"economy": 1, "standard": 2, "high": 3}
 
 
+async def _finish_settlement[T](operation: Coroutine[Any, Any, T]) -> T:
+    """Keep a strong reference and drain the DB write even on repeated cancellation."""
+    write = asyncio.create_task(operation)
+    cancelled = False
+    while not write.done():
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = write.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
+@dataclass(eq=False)
+class _RateHold:
+    started: float
+    tokens: int
+
+
 @dataclass
 class Breaker:
     failures: int = 0
@@ -40,25 +61,35 @@ class Breaker:
     rate_limited_until: float = 0.0
     rate_limit_hits: int = 0
     last_error_code: str | None = None
-    recent_calls: list[float] = field(default_factory=list)
+    recent_calls: list[_RateHold] = field(default_factory=list)
 
     def _prune(self, now: float) -> None:
         cutoff = now - 60.0
         if self.recent_calls:
-            self.recent_calls = [ts for ts in self.recent_calls if ts > cutoff]
+            self.recent_calls = [entry for entry in self.recent_calls if entry.started > cutoff]
 
     def recent_rpm(self, now: float) -> int:
         self._prune(now)
         return len(self.recent_calls)
 
     def check_state(
-        self, now: float, *, rpm_limit: int | None = None
+        self,
+        now: float,
+        *,
+        rpm_limit: int | None = None,
+        tpm_limit: int | None = None,
+        tokens: int = 0,
     ) -> tuple[str | None, int | None]:
         self._prune(now)
         if self.rate_limited_until > now:
             return "rate_limit_cooldown", max(1, math.ceil(self.rate_limited_until - now))
-        if rpm_limit is not None and len(self.recent_calls) >= rpm_limit:
-            oldest = self.recent_calls[0]
+        if tpm_limit is not None and tokens > tpm_limit:
+            return "rate_limit_cooldown", 60
+        if (rpm_limit is not None and len(self.recent_calls) >= rpm_limit) or (
+            tpm_limit is not None
+            and sum(entry.tokens for entry in self.recent_calls) + tokens > tpm_limit
+        ):
+            oldest = min(entry.started for entry in self.recent_calls)
             wait = max(1, math.ceil(60.0 - (now - oldest)))
             return "rate_limit_cooldown", wait
         if self.reopen_at > now or self.probing:
@@ -66,16 +97,25 @@ class Breaker:
             return "circuit_open", wait
         return None, None
 
-    def allow(self, now: float, *, rpm_limit: int | None = None) -> bool:
-        blocked, _ = self.check_state(now, rpm_limit=rpm_limit)
+    def allow(
+        self,
+        now: float,
+        *,
+        rpm_limit: int | None = None,
+        tpm_limit: int | None = None,
+        tokens: int = 0,
+    ) -> bool:
+        blocked, _ = self.check_state(now, rpm_limit=rpm_limit, tpm_limit=tpm_limit, tokens=tokens)
         if blocked is not None:
             return False
         self.probing = self.failures >= 3
         return True
 
-    def record_attempt(self, now: float) -> None:
+    def record_attempt(self, now: float, tokens: int = 0) -> _RateHold:
         self._prune(now)
-        self.recent_calls.append(now)
+        hold = _RateHold(now, tokens)
+        self.recent_calls.append(hold)
+        return hold
 
     def record(self, error: ProviderError | None) -> None:
         self.probing = False
@@ -90,16 +130,23 @@ class Breaker:
             self.rate_limit_hits += 1
         if error.retry_after_seconds is not None:
             self.rate_limited_until = max(self.rate_limited_until, now + error.retry_after_seconds)
-        if error.retryable:
+        if error.retryable or error.code in {
+            "provider_timeout",
+            "provider_http",
+            "tls_failure",
+            "provider_auth",
+            "provider_error",
+            "interrupted_response",
+            "usage_limit",
+        }:
             self.failures += 1
             if self.failures >= 3:
                 self.reopen_at = now + 30.0
-        else:
-            self.failures = 0
-            self.reopen_at = 0.0
 
     def health_view(self, name: str, provider: Provider, now: float) -> ProviderHealthView:
-        blocked, cooldown = self.check_state(now, rpm_limit=provider.rpm_limit)
+        blocked, cooldown = self.check_state(
+            now, rpm_limit=provider.rpm_limit, tpm_limit=provider.tpm_limit, tokens=1
+        )
         status: Literal["healthy", "degraded", "rate_limited", "circuit_open"] = "healthy"
         if blocked == "rate_limit_cooldown":
             status = "rate_limited"
@@ -236,7 +283,9 @@ class ModelGateway:
                 if provider.price is not None
                 else None
             )
-            if effective_mode == "budget_controlled" and provider.price is None:
+            if (
+                effective_mode == "budget_controlled" or self.config.max_cost_nanos is not None
+            ) and provider.price is None:
                 _skip("unpriced_route", estimated_input=estimated)
                 last_error = ProviderError("unpriced_route")
                 continue
@@ -245,7 +294,11 @@ class ModelGateway:
                     _skip("unpriced_route", estimated_input=estimated)
                     last_error = ProviderError("unpriced_route")
                     continue
-                if estimated_cost > request.max_cost_nanos:
+                assert provider.price is not None
+                if (
+                    provider.price.cost(provider.context_tokens, request.max_output_tokens)
+                    > request.max_cost_nanos
+                ):
                     _skip(
                         "request_budget_exceeded",
                         estimated_input=estimated,
@@ -253,7 +306,12 @@ class ModelGateway:
                     )
                     last_error = ProviderError("budget_exhausted")
                     continue
-            blocked, cooldown = self.breakers[name].check_state(now, rpm_limit=provider.rpm_limit)
+            blocked, cooldown = self.breakers[name].check_state(
+                now,
+                rpm_limit=provider.rpm_limit,
+                tpm_limit=provider.tpm_limit,
+                tokens=estimated + request.max_output_tokens,
+            )
             if blocked is not None:
                 _skip(
                     blocked,
@@ -393,8 +451,16 @@ class ModelGateway:
                     raise ProviderError("route_timeout")
                 breaker = self.breakers[name]
                 now = time.monotonic()
-                if not breaker.allow(now, rpm_limit=provider.rpm_limit):
-                    blocked, cooldown = breaker.check_state(now, rpm_limit=provider.rpm_limit)
+                tokens = cand.estimated_input + request.max_output_tokens
+                if not breaker.allow(
+                    now, rpm_limit=provider.rpm_limit, tpm_limit=provider.tpm_limit, tokens=tokens
+                ):
+                    blocked, cooldown = breaker.check_state(
+                        now,
+                        rpm_limit=provider.rpm_limit,
+                        tpm_limit=provider.tpm_limit,
+                        tokens=tokens,
+                    )
                     attempted_decisions.append(
                         CandidateDecision(
                             provider=name,
@@ -415,6 +481,8 @@ class ModelGateway:
                         "rate_limited" if blocked == "rate_limit_cooldown" else "circuit_open"
                     )
                     continue
+                # The check and local hold share one event-loop turn, before SQL can yield.
+                hold = breaker.record_attempt(now, tokens)
                 try:
                     attempt = await reserve(
                         self.engine,
@@ -427,8 +495,9 @@ class ModelGateway:
                     )
                 except BaseException:
                     breaker.probing = False
+                    if hold in breaker.recent_calls:
+                        breaker.recent_calls.remove(hold)
                     raise
-                breaker.record_attempt(now)
                 decoder = Decoder(provider.family, streaming)
                 start = time.monotonic()
                 error: ProviderError | None = ProviderError("interrupted_response")
@@ -445,21 +514,22 @@ class ModelGateway:
                                 visible = True
                                 yield ModelEvent(type="delta", text=delta)
                     calls, structured = decoder.finish(request)
-                    if (decoder.outputs or 0) > request.max_output_tokens or (
-                        decoder.inputs or 0
-                    ) + (decoder.outputs or 0) > provider.context_tokens:
-                        raise ProviderError("usage_limit")
                     error = None
                 except ProviderError as exc:
                     error = exc
                 finally:
-                    breaker.record(error)
-                    # A cancelled client or process crash leaves the reservation held.
                     incoming, outgoing = decoder.inputs, decoder.outputs
+                    if (outgoing or 0) > request.max_output_tokens or (incoming or 0) + (
+                        outgoing or 0
+                    ) > provider.context_tokens:
+                        error = ProviderError("usage_limit")
+                    breaker.record(error)
+                    # Untrusted or incomplete counts retain the bounded SQL hold.
                     if error and (
                         not decoder.complete
                         or error.code
                         in (
+                            "usage_limit",
                             "invalid_usage",
                             "duplicate_completion",
                             "malformed_response",
@@ -467,15 +537,19 @@ class ModelGateway:
                         )
                     ):
                         incoming, outgoing = None, None
-                    usage = await settle(
-                        self.engine,
-                        scope,
-                        attempt,
-                        provider,
-                        incoming,
-                        outgoing,
-                        int((time.monotonic() - start) * 1000),
-                        error,
+                    if incoming is not None and outgoing is not None:
+                        hold.tokens = incoming + outgoing
+                    usage = await _finish_settlement(
+                        settle(
+                            self.engine,
+                            scope,
+                            attempt,
+                            provider,
+                            incoming,
+                            outgoing,
+                            int((time.monotonic() - start) * 1000),
+                            error,
+                        )
                     )
                 if error:
                     attempted_decisions.append(

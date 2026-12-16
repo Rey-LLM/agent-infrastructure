@@ -258,7 +258,14 @@
       credentials: "omit",
     });
     const text = await resp.text();
-    const data = text ? JSON.parse(text) : null;
+    const data = text ? JSON.parse(text, (key, value, ctx) => {
+      if ((key === "model_charged_nanos" || key === "charged_nanos" || key === "remaining_nanos") &&
+          typeof value === "number" && !Number.isSafeInteger(value)) {
+        // Use the original integer when available. Never display a rounded charge.
+        return /^\d+$/.test(ctx?.source) ? ctx.source : null;
+      }
+      return value;
+    }) : null;
     if (!resp.ok) {
       const msg = data && data.title ? data.code + ": " + data.title : "HTTP " + resp.status;
       throw new Error(msg);
@@ -308,10 +315,16 @@
   }
 
   function formatUsd(raw) {
-    if (raw === null || raw === undefined) return "unpriced";
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n === 0) return "$0.00";
-    return "$" + n.toFixed(6);
+    const match = /^(\d+)(?:\.(\d{1,9}))?$/.exec(String(raw));
+    if (!match) return "unpriced";
+    const fraction = (match[2] || "").replace(/0+$/, "").padEnd(2, "0");
+    return "$" + match[1] + "." + fraction;
+  }
+
+  function formatNanos(raw) {
+    if (!/^\d+$/.test(String(raw))) return "unpriced";
+    const digits = String(raw).padStart(10, "0");
+    return formatUsd(digits.slice(0, -9) + "." + digits.slice(-9));
   }
 
   function toggleTheme() {
@@ -730,7 +743,8 @@
     const outWrap = document.createElement("label");
     outWrap.className = "check-inline";
     const outCheck = document.createElement("input");
-    outCheck.type = "checkbox";
+    outCheck.type = "radio";
+    outCheck.name = "workflow-output";
     outCheck.checked = spec.output === node.id;
     outCheck.addEventListener("change", () => {
       spec.output = node.id;
@@ -1156,10 +1170,11 @@
         msg.textContent = "Loading run diagnosis…";
         box.appendChild(msg);
         api("GET", "/api/v1/runs/" + state.selectedRunId + "/diagnosis").then((res) => {
+          if (!msg.isConnected || state.selectedRunId !== res.run_id || state.selectedSubtab !== "diagnosis") return;
           state.lastDiagnosis = res;
-          if (state.selectedSubtab === "diagnosis" && state.selectedRunId === res.run_id) renderRunSubpanel();
+          renderRunSubpanel();
         }).catch((err) => {
-          box.textContent = "Diagnosis unavailable: " + err.message;
+          if (msg.isConnected) msg.textContent = "Diagnosis unavailable: " + err.message;
         });
         return;
       }
@@ -1288,7 +1303,7 @@
         track.setAttribute("preserveAspectRatio", "none");
         track.setAttribute("class", "waterfall-track");
         const bar = document.createElementNS(SVG_NS, "rect");
-        const leftPct = Math.round(((sp.started_at - minT) / total) * 100);
+        const leftPct = Math.min(98, Math.round(((sp.started_at - minT) / total) * 100));
         const widthPct = Math.max(2, Math.round((Math.max(1, sp.duration_ms) / total) * 100));
         bar.setAttribute("x", String(leftPct));
         bar.setAttribute("y", "2");
@@ -1508,6 +1523,7 @@
       } else if (poll) {
         refreshRuns().catch((err) => toast(err.message, "err"));
       }
+      state.lastDiagnosis = null;
       state.selectedRunData = { run, steps, events, tools, checkpoints, traces, spec: wf.spec };
       $("selected-run-title").textContent = run.workflow_id + " (" + run.id.slice(0, 8) + ") — " + run.status;
       $("selected-run-meta").textContent = "rev " + run.revision.slice(0, 12) + " · " + steps.length + " steps · " + checkpoints.length + " checkpoints · click node to focus";
@@ -1621,9 +1637,7 @@
     grid.textContent = "";
     const succeeded = (metrics.runs_by_status && metrics.runs_by_status.succeeded) || 0;
     const failed = (metrics.runs_by_status && metrics.runs_by_status.failed) || 0;
-    const costLabel = metrics.model_charged_nanos === null
-      ? "unpriced"
-      : formatUsd(metrics.model_charged_nanos / 1e9);
+    const costLabel = formatNanos(metrics.model_charged_nanos);
     const kpis = [
       ["Total Runs", metrics.runs_total, succeeded + " ok · " + failed + " failed"],
       ["Step Attempts", metrics.step_attempts_total, metrics.avg_step_duration_ms !== null ? "Avg " + metrics.avg_step_duration_ms + " ms" : "No timings yet"],
@@ -2098,19 +2112,19 @@
     });
   }
 
+  let gatewayRefresh = 0;
   async function refreshGateway() {
+    const generation = ++gatewayRefresh;
     const banner = $("gateway-state-banner");
     const bBox = $("gateway-budget-box");
     const aBox = $("gateway-analytics-box");
     const pBody = $("gw-presets-list");
     const routeSel = $("gw-explain-route");
-    bBox.textContent = "";
-    aBox.textContent = "";
-    pBody.textContent = "";
-    routeSel.textContent = "";
 
     try {
       const presets = await api("GET", "/api/v1/models/presets");
+      if (generation !== gatewayRefresh) return;
+      pBody.replaceChildren();
       presets.forEach((pr) => {
         const tr = document.createElement("tr");
         const td1 = document.createElement("td");
@@ -2147,6 +2161,8 @@
         pBody.appendChild(tr);
       });
     } catch (_) {
+      if (generation !== gatewayRefresh) return;
+      pBody.replaceChildren();
       const tr = document.createElement("tr");
       const td = document.createElement("td");
       td.colSpan = 6;
@@ -2163,6 +2179,11 @@
         api("GET", "/api/v1/models/health"),
         api("GET", "/api/v1/models/analytics"),
       ]);
+      if (generation !== gatewayRefresh) return;
+      const selected = routeSel.value;
+      routeSel.replaceChildren();
+      bBox.replaceChildren();
+      aBox.replaceChildren();
       state.gatewayRoutes = routes;
       state.gatewayHealth = health;
       $("gw-explain-btn").disabled = false;
@@ -2174,10 +2195,13 @@
         ["Tokens", budget.charged_tokens, budget.charged_tokens + budget.remaining_tokens],
       ];
       if (budget.cost_capped && budget.charged_nanos !== null && budget.remaining_nanos !== null) {
-        bars.push(["Budget (nanos)", budget.charged_nanos, budget.charged_nanos + budget.remaining_nanos]);
+        const charged = BigInt(budget.charged_nanos);
+        bars.push(["Budget (nanos)", charged, charged + BigInt(budget.remaining_nanos)]);
+      } else if (budget.cost_capped) {
+        bBox.textContent = "Budget locked. Unknown costs block new charges.";
       }
       bars.forEach(([label, used, total]) => {
-        const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+        const pct = total > 0 ? Math.min(100, Math.round((Number(used) / Number(total)) * 100)) : 0;
         const wrap = document.createElement("div");
         const head = document.createElement("div");
         head.className = "meter-head";
@@ -2186,7 +2210,7 @@
         lEl.textContent = label;
         const rEl = document.createElement("span");
         rEl.className = "mono";
-        rEl.textContent = total === 0 && label === "Budget (nanos)"
+        rEl.textContent = total === 0n && label === "Budget (nanos)"
           ? "$0 hard cap"
           : used + " / " + total + " (" + pct + "%)";
         head.append(lEl, rEl);
@@ -2233,7 +2257,12 @@
         opt.textContent = rt.name + " (" + rt.classification + " · " + rt.default_mode + ")";
         routeSel.appendChild(opt);
       });
+      if (Array.from(routeSel.options).some((option) => option.value === selected)) routeSel.value = selected;
     } catch (_) {
+      if (generation !== gatewayRefresh) return;
+      routeSel.replaceChildren();
+      bBox.replaceChildren();
+      aBox.replaceChildren();
       state.gatewayRoutes = [];
       state.gatewayHealth = [];
       renderProviderUsageChart(null);
@@ -2506,6 +2535,7 @@
     state.cmdIndex = Math.min(state.cmdIndex, Math.max(0, matches.length - 1));
     const list = $("cmd-results");
     list.textContent = "";
+    $("cmd-input").removeAttribute("aria-activedescendant");
     if (!matches.length) {
       const empty = document.createElement("div");
       empty.className = "empty-inline";
@@ -2516,7 +2546,11 @@
     matches.forEach((item, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.role = "option";
+      btn.setAttribute("role", "option");
+      btn.id = "cmd-option-" + idx;
+      btn.tabIndex = -1;
+      btn.setAttribute("aria-selected", String(idx === state.cmdIndex));
+      if (idx === state.cmdIndex) $("cmd-input").setAttribute("aria-activedescendant", btn.id);
       btn.className = "cmd-item" + (idx === state.cmdIndex ? " active" : "");
       const lbl = document.createElement("span");
       lbl.textContent = item.label;
@@ -2530,6 +2564,7 @@
       });
       list.appendChild(btn);
     });
+    list.children[state.cmdIndex].scrollIntoView({ block: "nearest" });
   }
 
   function openCommandPalette() {
@@ -2538,9 +2573,11 @@
     state.cmdIndex = 0;
     renderCmdResults();
     if (!dlg.open) dlg.showModal();
+    $("cmd-input").setAttribute("aria-expanded", "true");
     $("cmd-input").focus();
   }
 
+  $("cmd-dialog").addEventListener("close", () => $("cmd-input").setAttribute("aria-expanded", "false"));
   $("cmd-palette-btn").addEventListener("click", openCommandPalette);
   $("cmd-input").addEventListener("input", () => { state.cmdIndex = 0; renderCmdResults(); });
   $("cmd-input").addEventListener("keydown", (ev) => {
@@ -2571,7 +2608,7 @@
       openCommandPalette();
       return;
     }
-    if (ev.key === "[" && !document.activeElement.matches("input,textarea,select")) {
+    if (ev.key === "[" && !document.activeElement?.matches("input,textarea,select")) {
       toggleSidebar();
     }
   });
@@ -2588,36 +2625,63 @@
     openTab("approvals");
   });
 
-  document.querySelectorAll(".subtab").forEach((btn) => {
+  const debuggerTabs = Array.from(document.querySelectorAll(".subtab"));
+  function selectDebuggerTab(selected) {
+    state.selectedSubtab = selected.dataset.subtab;
+    debuggerTabs.forEach((btn) => {
+      const active = btn === selected;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+      btn.tabIndex = active ? 0 : -1;
+    });
+    $("run-subpanel").setAttribute("aria-labelledby", selected.id);
+  }
+  debuggerTabs.forEach((btn, index) => {
+    btn.id = "debug-" + btn.dataset.subtab;
+    btn.setAttribute("aria-controls", "run-subpanel");
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.selectedSubtab = btn.dataset.subtab;
+      selectDebuggerTab(btn);
       renderRunSubpanel();
     });
+    btn.addEventListener("keydown", (ev) => {
+      const count = debuggerTabs.length;
+      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: count - 1 }[ev.key];
+      if (typeof target !== "number") return;
+      ev.preventDefault();
+      const tab = debuggerTabs[(target + count) % count];
+      tab.focus();
+      tab.click();
+    });
   });
+  selectDebuggerTab(debuggerTabs[0]);
 
   document.querySelectorAll(".itab").forEach((btn) => {
     btn.addEventListener("click", () => openInspectorTab(btn.dataset.itab));
   });
 
-  document.querySelectorAll("[data-studio-view]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-studio-view]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const c = $("studio-center");
-      c.classList.remove("view-canvas", "view-split", "view-json");
-      c.classList.add("view-" + btn.dataset.studioView);
+  function bindSegment(selector, onSelect) {
+    const buttons = document.querySelectorAll(selector);
+    buttons.forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.classList.contains("active")));
+      btn.addEventListener("click", () => {
+        buttons.forEach((item) => {
+          item.classList.toggle("active", item === btn);
+          item.setAttribute("aria-pressed", String(item === btn));
+        });
+        onSelect(btn);
+      });
     });
+  }
+
+  bindSegment("[data-studio-view]", (btn) => {
+    const c = $("studio-center");
+    c.classList.remove("view-canvas", "view-split", "view-json");
+    c.classList.add("view-" + btn.dataset.studioView);
   });
 
-  document.querySelectorAll("[data-gw-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-gw-filter]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.gatewayFilter = btn.dataset.gwFilter;
-      renderGatewayCatalog();
-    });
+  bindSegment("[data-gw-filter]", (btn) => {
+    state.gatewayFilter = btn.dataset.gwFilter;
+    renderGatewayCatalog();
   });
 
   $("connect-btn").addEventListener("click", async () => {
@@ -2657,7 +2721,7 @@
     if (state.autoTimer) { clearInterval(state.autoTimer); state.autoTimer = null; }
     if ($("auto-refresh-toggle").checked) {
       state.autoTimer = setInterval(() => {
-        if (loading || document.hidden || document.activeElement.matches("input,textarea,select")) return;
+        if (loading || document.hidden || document.activeElement?.matches("input,textarea,select")) return;
         if (currentTab === "approvals" && document.querySelector("#approvals-list input:not(:placeholder-shown)")) return;
         refreshActive();
       }, 5000);
@@ -2795,13 +2859,12 @@
   });
 
   // Runs actions
-  $("runs-status-filter").addEventListener("change", refreshRuns);
+  $("runs-status-filter").addEventListener("change", refreshActive);
   $("replay-run-btn").addEventListener("click", async () => {
     if (!state.selectedRunId) return;
     try {
       state.lastReplay = await api("POST", "/api/v1/runs/" + state.selectedRunId + "/replay");
-      state.selectedSubtab = "replay";
-      document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b.dataset.subtab === "replay"));
+      selectDebuggerTab(document.querySelector('[data-subtab="replay"]'));
       renderRunSubpanel();
       toast("Offline replay complete (" + state.lastReplay.comparison + ")", "ok");
     } catch (err) { toast(err.message, "err"); }
@@ -2846,11 +2909,15 @@
   });
 
   // Approvals & Artifacts
-  $("approvals-filter").addEventListener("change", refreshApprovals);
+  $("approvals-filter").addEventListener("change", refreshActive);
   $("copy-artifact-btn").addEventListener("click", async () => {
     if (!state.selectedArtifact) return;
-    await navigator.clipboard.writeText(state.selectedArtifact.content || "");
-    toast("Copied artifact content", "ok");
+    try {
+      await navigator.clipboard.writeText($("artifact-detail").textContent);
+      toast("Copied artifact JSON", "ok");
+    } catch (_) {
+      toast("Clipboard unavailable. Select and copy the artifact JSON.", "err");
+    }
   });
 
   // Evals
@@ -3026,22 +3093,41 @@
       toast("Found " + res.items.length + " matches (" + res.mode + (res.degraded ? ", degraded" : "") + ")", "ok");
     } catch (err) { toast(err.message, "err"); }
   });
-  $("state-load-btn").addEventListener("click", async () => {
+  let sessionRequest = 0;
+  $("state-session-id").addEventListener("input", () => {
+    sessionRequest++;
+    state.lastSessionRev = 0;
+    ["state-topic", "state-summary", "state-cursor"].forEach((id) => { $(id).value = ""; });
+    $("state-output").textContent = "";
+  });
+  function sessionId() {
     const sid = $("state-session-id").value.trim();
+    if (/^[a-z0-9_-]{1,64}$/.test(sid)) return sid;
+    $("state-output").textContent = "Invalid session ID. Use 1–64 lowercase letters, digits, underscores or hyphens.";
+    return null;
+  }
+  $("state-load-btn").addEventListener("click", async () => {
+    const sid = sessionId();
+    if (!sid) return;
+    const generation = ++sessionRequest;
     try {
       const [cur, hist] = await Promise.all([
         api("GET", "/api/v1/state/" + sid),
         api("GET", "/api/v1/state/" + sid + "/history"),
       ]);
+      if (generation !== sessionRequest) return;
       state.lastSessionRev = cur.revision;
       $("state-output").textContent = JSON.stringify({ current: cur, history: hist }, null, 2);
     } catch (err) {
+      if (generation !== sessionRequest) return;
       state.lastSessionRev = 0;
-      $("state-output").textContent = "No existing session (" + err.message + "). Apply a patch to initialize revision 1.";
+      $("state-output").textContent = "Unable to load session. " + err.message;
     }
   });
   $("state-patch-btn").addEventListener("click", async () => {
-    const sid = $("state-session-id").value.trim();
+    const sid = sessionId();
+    if (!sid) return;
+    const generation = ++sessionRequest;
     const changes = {};
     if ($("state-topic").value.trim()) changes.topic = $("state-topic").value.trim();
     if ($("state-summary").value.trim()) changes.summary = $("state-summary").value.trim();
@@ -3050,12 +3136,15 @@
       const next = await api("PATCH", "/api/v1/state/" + sid, {
         expected_revision: state.lastSessionRev,
         changes,
-        merge_disjoint: true,
+        merge_disjoint: state.lastSessionRev > 0,
       });
+      if (generation !== sessionRequest) return;
       state.lastSessionRev = next.revision;
       $("state-output").textContent = JSON.stringify(next, null, 2);
       toast("Session updated to rev " + next.revision, "ok");
-    } catch (err) { toast(err.message, "err"); }
+    } catch (err) {
+      if (generation === sessionRequest) toast(err.message, "err");
+    }
   });
 
   // Sandbox dry-run check

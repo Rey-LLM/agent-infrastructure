@@ -88,6 +88,15 @@ def test_flight_recorder_diagnosis_templates_portability_and_token_estimator(tmp
             client.import_workflow(tampered)
         assert err.value.status == 422 and err.value.code == "bundle_digest_mismatch"
 
+        for change in (
+            {"required_tools": []},
+            {"requires_approval": False},
+            {"required_model_routes": ["undeclared"]},
+        ):
+            with pytest.raises(AgentOSError) as altered:
+                client.import_workflow(bundle.model_dump(mode="json") | change)
+            assert altered.value.status == 422 and altered.value.code == "bundle_metadata_mismatch"
+
         # Export & import via CLI.
         bundle_file = tmp_path / "triage-bundle.json"
         exp_proc = cli("workflows", "export", "incident-triage", rev.revision, *conn)

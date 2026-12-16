@@ -303,4 +303,16 @@ def verify_workflow_bundle(bundle: PortableWorkflowBundle) -> WorkflowPlan:
             "bundle_digest_mismatch",
             "Portable workflow bundle digest does not match compiled specification",
         )
+    canonical = export_workflow_bundle(
+        WorkflowRevision(workflow_id=bundle.workflow_id, revision=plan.revision, spec=bundle.spec)
+    )
+    if (
+        bundle.required_tools != canonical.required_tools
+        or bundle.required_model_routes != canonical.required_model_routes
+        or bundle.requires_approval != canonical.requires_approval
+    ):
+        raise InvalidWorkflow(
+            "bundle_metadata_mismatch",
+            "Portable workflow requirements differ from the specification",
+        )
     return plan

@@ -6,6 +6,8 @@ import json
 import os
 import threading
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -18,7 +20,7 @@ from agentos_server.providers.gateway import Breaker, ModelGateway
 from agentos_server.providers.ledger import budget_snapshot
 from agentos_server.providers.requests import build_request
 from agentos_server.providers.responses import Decoder
-from agentos_server.providers.transport import credentials, decode
+from agentos_server.providers.transport import _parse_retry_after, credentials, decode
 from pydantic import ValidationError
 from sqlalchemy import select
 from test_local_foundation import cli, get, request, server
@@ -709,3 +711,160 @@ def test_usage_counts_are_consistent():
     decoder.counts(16, 2)
     with pytest.raises(ProviderError, match="invalid_usage"):
         decoder.counts(None, 1)
+
+
+def test_address_retry_headers_and_provider_outages():
+    assert not public_address("fec0::23")
+    future = format_datetime(datetime.now(UTC) + timedelta(seconds=45), usegmt=True)
+    assert 40 <= _parse_retry_after(future) <= 45
+    assert _parse_retry_after("²") is None
+    assert _parse_retry_after("9" * 5000) == 300
+    limiter = Breaker()
+    limiter.record_attempt(10)
+    limiter.record_attempt(3)
+    assert limiter.check_state(15, rpm_limit=2) == ("rate_limit_cooldown", 48)
+    for code in ("provider_http", "provider_auth", "tls_failure", "provider_timeout"):
+        limiter.record(ProviderError(code))
+    assert not limiter.allow(0)
+    limiter.record(ProviderError("refused"))
+    assert not limiter.allow(0)
+
+
+def test_tolerate_nullable_provider_frames_and_distinguish_failure():
+    chat = Decoder("compatible", True)
+    assert chat.consume({"choices": []}) == ""
+    assert chat.consume(chat_delta("ok", "stop")) == "ok"
+    ollama = Decoder("ollama", True)
+    assert ollama.consume({"message": {"content": None, "tool_calls": None}, "done": False}) == ""
+    frame = raw_frames("ollama", True, tool=True)[0]
+    frame["message"]["tool_calls"][0]["id"] = None
+    frame["done_reason"] = None
+    ollama.consume(frame)
+    assert ollama.finish(PROMPT.model_copy(update={"tools": (TOOL,)}))[0][0].id == "ollama-0"
+    anthropic = Decoder("anthropic", False)
+    message = raw_frames("anthropic", False)[0]
+    message["usage"].update(cache_read_input_tokens=None, cache_creation_input_tokens=None)
+    anthropic.consume(message)
+    assert anthropic.inputs == 3
+    with pytest.raises(ProviderError, match="provider_error"):
+        Decoder("openai", False).consume({"status": "failed"})
+
+
+@pytest.mark.parametrize("call_id", ["gemini-0", "gemini-real", None])
+def test_gemini_preserves_native_call_ids_and_usage_chunks(call_id):
+    provider = Provider(
+        family="gemini", model="test", context_tokens=4096, secret_env="AGENTOS_KEY_TEST"
+    )
+    d = Decoder("gemini", True)
+    frame = raw_frames("gemini", True, tool=True)[0]
+    parts = frame["candidates"][0]["content"]["parts"]
+    parts[0]["functionCall"]["id"] = call_id
+    parts.insert(0, {"text": None, "functionCall": None})
+    usage = frame.pop("usageMetadata")
+    d.consume(frame)
+    d.consume({"usageMetadata": usage})
+    assert d.outputs == 2
+    req = PROMPT.model_copy(update={"tools": (TOOL,)})
+    call = d.finish(req)[0][0]
+    continuation = Continuation(provider="test", exchanges=(ToolExchange(call=call, output="ok"),))
+    payload = build_request(provider, req.model_copy(update={"continuation": continuation}), True)
+    assert payload["contents"][1]["parts"][0]["functionCall"].get("id") == call_id
+    assert payload["contents"][2]["parts"][0]["functionResponse"].get("id") == call_id
+
+
+def single_provider(**changes):
+    settings = config(max_cost_nanos=None)
+    settings.providers["first"] = settings.providers["first"].model_copy(update=changes)
+    settings.routes["review"] = settings.routes["review"].model_copy(
+        update={"candidates": ("first",)}
+    )
+    return settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["rpm_limit", "tpm_limit"])
+async def test_concurrent_rate_holds_cover_database_wait(engine, workspace, limit, monkeypatch):
+    from agentos_server.providers import gateway as module
+
+    start, release = asyncio.Event(), asyncio.Event()
+    reserve = module.reserve
+
+    async def paused(*args):
+        start.set()
+        await release.wait()
+        return await reserve(*args)
+
+    monkeypatch.setattr(module, "reserve", paused)
+
+    async def transport(*args):
+        yield chat_response()
+
+    gateway = ModelGateway(engine, single_provider(), transport)
+    estimate = (
+        gateway.explain(PROMPT).decisions[0].estimated_input_tokens + PROMPT.max_output_tokens
+    )
+    gateway = ModelGateway(
+        engine, single_provider(**{limit: 1 if limit == "rpm_limit" else estimate}), transport
+    )
+    first = asyncio.create_task(gateway.generate(workspace, PROMPT, uuid4().hex))
+    await asyncio.wait_for(start.wait(), 3)
+    try:
+        with pytest.raises(ProviderError, match="rate_limited"):
+            await asyncio.wait_for(gateway.generate(workspace, PROMPT, uuid4().hex), 2)
+    finally:
+        release.set()
+        await first
+    assert len(await history(engine, workspace)) == 1
+
+
+@pytest.mark.asyncio
+async def test_zero_cost_rejection_overreported_usage_and_request_hold(engine, workspace):
+    async def transport(provider, *args):
+        if provider.price is None:
+            raise ProviderError("provider_auth", rejected=True)
+        frame = chat_response()
+        frame["usage"]["completion_tokens"] = 100_000_000
+        yield frame
+
+    gateway = ModelGateway(engine, single_provider(price=None), transport)
+    with pytest.raises(ProviderError, match="provider_auth"):
+        await gateway.generate(workspace, PROMPT, uuid4().hex)
+    assert (await history(engine, workspace))[0]["charged_nanos"] == 0
+    gateway = ModelGateway(engine, single_provider(), transport)
+    with pytest.raises(ProviderError, match="budget_exhausted"):
+        await gateway.generate(
+            workspace, PROMPT.model_copy(update={"max_cost_nanos": 1000}), uuid4().hex
+        )
+    with pytest.raises(ProviderError, match="usage_limit"):
+        await gateway.generate(workspace, PROMPT, uuid4().hex)
+    unknown = next(row for row in await history(engine, workspace) if row["state"] == "unknown")
+    assert unknown["charged_tokens"] == 4096 and unknown["charged_nanos"] == 8288
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_settlement_drains_write(engine, workspace, monkeypatch):
+    from agentos_server.providers import gateway as module
+
+    start, release = asyncio.Event(), asyncio.Event()
+    settle = module.settle
+
+    async def paused(*args):
+        start.set()
+        await release.wait()
+        return await settle(*args)
+
+    monkeypatch.setattr(module, "settle", paused)
+
+    async def transport(*args):
+        yield chat_response()
+
+    gateway = ModelGateway(engine, config(), transport)
+    task = asyncio.create_task(gateway.generate(workspace, PROMPT, uuid4().hex))
+    await asyncio.wait_for(start.wait(), 3)
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await history(engine, workspace))[0]["state"] == "settled"

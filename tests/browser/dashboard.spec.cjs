@@ -52,6 +52,10 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
 
     await page.goto(base + "/ui");
     await expect(byId("health-pill")).toHaveText("API Ready");
+    const disconnected = requests.length;
+    await byId("runs-status-filter").dispatchEvent("change");
+    await byId("approvals-filter").dispatchEvent("change");
+    expect(requests.slice(disconnected)).toEqual([]);
     await byId("token-input").fill("invalid");
     await byId("token-input").press("Enter");
     await expect(byId("conn-status")).toHaveText("Auth failed");
@@ -80,6 +84,9 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
 
     await page.keyboard.press("Control+k");
     await expect(byId("cmd-dialog")).toBeVisible();
+    await byId("cmd-input").press("ArrowDown");
+    await expect(byId("cmd-input")).toHaveAttribute("aria-activedescendant", "cmd-option-1");
+    await expect(byId("cmd-option-1")).toHaveAttribute("aria-selected", "true");
     await byId("cmd-input").fill("studio");
     await byId("cmd-input").press("Enter");
     await expect(byId("tab-editor")).toBeVisible();
@@ -95,6 +102,12 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
     await expect(byId("studio-center")).toHaveClass(/view-canvas/);
     await page.locator('[data-studio-view="split"]').click();
     await expect(byId("studio-center")).toHaveClass(/view-split/);
+    await expect(page.locator('[data-studio-view="split"]')).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Edit review", exact: true }).click();
+    const outputNode = page.getByRole("radio", { name: "Workflow output node" });
+    await expect(outputNode).toBeChecked();
+    await outputNode.click();
+    await expect(outputNode).toBeChecked();
 
     const node = page.getByRole("button", { name: "Edit user-checklist" });
     await byId("wf-id").fill("../bad");
@@ -160,11 +173,25 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
     }).toBe(1);
     await page.locator("#artifacts-list button").click();
     await expect(byId("artifact-detail")).toContainText('"sha256"');
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (text) => { window.copiedArtifact = text; },
+      } });
+    });
+    await byId("copy-artifact-btn").click();
+    expect(await page.evaluate(() => window.copiedArtifact)).toEqual(await byId("artifact-detail").textContent());
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+    });
+    await byId("copy-artifact-btn").click();
+    await expect(page.locator(".toast").filter({ hasText: "Clipboard unavailable" })).toBeVisible();
     await tab("runs");
     await expect(byId("selected-run-title")).toContainText("succeeded");
     await capture("attempts");
     await page.locator('[data-subtab="waterfall"]').click();
     await expect(page.locator(".waterfall-row").first()).toBeVisible();
+    expect(await page.locator(".waterfall-track rect").evaluateAll(rects =>
+      rects.length > 0 && rects.every(r => Number(r.getAttribute("width")) > 0))).toBe(true);
     await capture("waterfall");
 
     // Deny flow -> Failure Diagnosis screenshot
@@ -177,6 +204,22 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
     await expect(page.locator("#artifacts-list button")).toHaveCount(1);
     await tab("runs");
     await expect(byId("selected-run-title")).toContainText("failed");
+    // A late diagnosis error must not replace the currently selected debugger tab.
+    let releaseDiagnosis;
+    const paused = new Promise(resolve => { releaseDiagnosis = resolve; });
+    await page.route("**/diagnosis", async route => {
+      await paused;
+      await route.fulfill({ status: 503, json: {} });
+    }, { times: 1 });
+    const pending = page.waitForRequest("**/diagnosis");
+    await page.locator('[data-subtab="diagnosis"]').click();
+    await pending;
+    await page.keyboard.press("ArrowRight");
+    await expect(byId("run-subpanel")).toHaveAttribute("aria-labelledby", "debug-waterfall");
+    const settled = page.waitForResponse("**/diagnosis");
+    releaseDiagnosis();
+    await settled;
+    await expect(page.locator(".waterfall-row").first()).toBeVisible();
     await page.locator('[data-subtab="diagnosis"]').click();
     await expect(byId("run-subpanel")).toContainText("approval_denied");
     await expect(byId("run-subpanel")).toContainText("Fork Safe Checkpoint");
@@ -213,6 +256,20 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
     await tab("schedules");
     await expect(byId("mem-index-pill")).not.toHaveText("Qdrant: unknown");
     await capture("schedules");
+    const session = byId("state-session-id");
+    await session.fill("../metrics");
+    const beforeBadId = requests.length;
+    await byId("state-load-btn").click();
+    await expect(byId("state-output")).toContainText("Invalid session ID");
+    expect(requests.slice(beforeBadId)).toEqual([]);
+    for (const id of ["alpha", "beta"]) {
+      await session.fill(id);
+      await expect(byId("state-topic")).toHaveValue("");
+      await byId("state-topic").fill("release");
+      await byId("state-patch-btn").click();
+      await expect(byId("state-output")).toContainText('"revision": 1');
+      await expect(byId("state-output")).toContainText('"session_id": "' + id + '"');
+    }
     await tab("security");
     await expect(byId("sandbox-summary")).toContainText("10 s");
     await byId("sb-check-btn").click();
@@ -415,6 +472,7 @@ test("free and budget model gateway catalog, chart, discovery, explain and token
     // Verify capability filter buttons on Model Catalog
     await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(4);
     await page.locator('[data-gw-filter="free"]').click();
+    await expect(page.locator('[data-gw-filter="free"]')).toHaveAttribute("aria-pressed", "true");
     await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(2);
     await expect(byId("gateway-catalog-body")).not.toContainText("paid_cloud");
     await page.locator('[data-gw-filter="tools"]').click();
@@ -444,6 +502,31 @@ test("free and budget model gateway catalog, chart, discovery, explain and token
     await page.screenshot({ path: path.join(output, "gateway-light.png") });
     await byId("theme-toggle").click();
 
+    // Inject only response edge cases after capturing the real ledger.
+    const routeSelect = byId("gw-explain-route");
+    await page.route("**/models/routes", async route => {
+      const [first] = await (await route.fetch()).json();
+      await route.fulfill({ json: [first, { ...first, name: "other" }] });
+    });
+    await page.route("**/models/analytics", async route => {
+      const data = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...data, cost_usd: "0.000000012" } });
+    });
+    await page.route("**/models/budget", route => route.fulfill({ json: {
+      charged_calls: 2, remaining_calls: 1, charged_tokens: 60, remaining_tokens: 100,
+      cost_capped: true, charged_nanos: null, remaining_nanos: null,
+    } }));
+    await byId("refresh-gateway").click();
+    await expect(byId("gateway-analytics-box")).toContainText("$0.000000012");
+    await expect(byId("gateway-budget-box")).toContainText("Budget locked");
+    await routeSelect.selectOption("other|public");
+    const presetCount = await page.locator("#gw-presets-list tr").count();
+    await byId("refresh-gateway").evaluate(button => { button.click(); button.click(); });
+    await expect.poll(() => page.locator("#tab-gateway[aria-busy]").count()).toBe(0);
+    await expect(routeSelect).toHaveValue("other|public");
+    await expect(routeSelect.locator("option")).toHaveCount(2);
+    await expect(page.locator("#gw-presets-list tr")).toHaveCount(presetCount);
+    await expect(page.locator("#gateway-analytics-box .metric-kv")).toHaveCount(5);
     expect(errors).toEqual([]);
   } finally {
     mockBackend.close();

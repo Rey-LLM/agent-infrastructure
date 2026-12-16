@@ -145,7 +145,7 @@ def append_results(body: dict[str, Any], family: Family, pairs: tuple[ToolExchan
             call = pair.call
             fn: dict[str, Any] = {"name": call.name, "args": call.arguments}
             response: dict[str, Any] = {"name": call.name, "response": {"result": pair.output}}
-            if not call.id.startswith("gemini-"):
+            if not call.synthetic_id:
                 fn["id"] = call.id
                 response["id"] = call.id
             part: dict[str, Any] = {"functionCall": fn}

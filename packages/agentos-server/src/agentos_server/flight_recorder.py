@@ -340,7 +340,7 @@ def estimate_tokens(
             if len(minified.encode("utf-8")) < prompt_bytes:
                 compacted = minified
                 hints.append("Minifying embedded JSON removes indentation and reduces token holds.")
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     if compacted == raw:
         compacted = re.sub(r"[ \t]+", " ", raw)

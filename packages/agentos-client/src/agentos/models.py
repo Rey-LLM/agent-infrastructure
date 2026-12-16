@@ -40,6 +40,7 @@ class ToolSpec(StrictInput):
 
 
 class ToolCall(StrictInput):
+    synthetic_id: bool = False
     id: Annotated[str, Field(min_length=1, max_length=256)]
     name: ToolName
     arguments: dict[str, Scalar]

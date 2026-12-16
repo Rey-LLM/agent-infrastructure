@@ -6,6 +6,8 @@ import os
 import socket
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -80,11 +82,19 @@ def _parse_retry_after(header_value: str | None) -> int | None:
     if not header_value:
         return None
     raw = header_value.strip()
-    if raw.isdigit():
-        seconds = int(raw)
-        if seconds > 0:
-            return min(seconds, 300)
-    return None
+    if raw.isascii() and raw.isdigit():
+        digits = raw.lstrip("0")
+        if not digits:
+            return None
+        return 300 if len(digits) > 3 else min(int(digits), 300)
+    try:
+        when = parsedate_to_datetime(raw)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        delta = math.ceil((when - datetime.now(UTC)).total_seconds())
+    except (ValueError, TypeError, IndexError, OverflowError):
+        return None
+    return min(delta, 300) if delta > 0 else None
 
 
 async def frames(

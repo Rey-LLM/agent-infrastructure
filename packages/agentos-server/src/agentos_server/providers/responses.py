@@ -28,6 +28,7 @@ class Proposal:
     arguments: str = ""
     signature: str | None = None
     complete: bool = False
+    synthetic_id: bool = False
 
 
 def checked_text(value: object) -> str:
@@ -108,7 +109,13 @@ class Decoder:
         if frame.get("error") or frame.get("type") == "error":
             raise ProviderError("provider_error")
         if self.complete and not (
-            self.family in ("compatible", "llama_cpp") and frame.get("choices") == []
+            (self.family in ("compatible", "llama_cpp") and frame.get("choices") == [])
+            or (
+                self.family == "gemini"
+                and self.stream
+                and not frame.get("candidates")
+                and frame.get("usageMetadata")
+            )
         ):
             raise ProviderError("duplicate_completion")
         try:
@@ -154,6 +161,8 @@ class Decoder:
         if self.stream and event != "response.completed":
             return ""
         response = f["response"] if self.stream else f
+        if response["status"] == "failed":
+            raise ProviderError("provider_error")
         if response["status"] != "completed":
             raise ProviderError("output_truncated")
         usage = response.get("usage") or {}
@@ -190,9 +199,14 @@ class Decoder:
             usage = f["message"].get("usage") or {}
         tokens = usage.get("input_tokens")
         if tokens is not None:
-            tokens += usage.get("cache_creation_input_tokens", 0) + usage.get(
-                "cache_read_input_tokens", 0
-            )
+            if type(tokens) is not int or tokens < 0:
+                raise ProviderError("invalid_usage")
+            for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+                extra = usage.get(key)
+                if extra is not None:
+                    if type(extra) is not int or extra < 0:
+                        raise ProviderError("invalid_usage")
+                    tokens += extra
         self.counts(tokens, usage.get("output_tokens"))
         if event == "message":
             pieces = []
@@ -235,7 +249,7 @@ class Decoder:
             if type(usage["total_tokens"]) is not int or usage["total_tokens"] != inputs + outputs:
                 raise ProviderError("invalid_usage")
         choices = f["choices"]
-        if not choices and usage:
+        if choices == [] and (usage or self.stream):
             return ""
         (choice,) = choices
         payload = choice["delta" if self.stream else "message"]
@@ -269,23 +283,27 @@ class Decoder:
             else usage.get("candidatesTokenCount")
         )
         self.counts(incoming, outgoing)
+        if self.stream and usage and not f.get("candidates"):
+            return ""
         (candidate,) = f["candidates"]
         text = ""
-        for part in candidate.get("content", {}).get("parts", []):
+        for part in (candidate.get("content") or {}).get("parts") or []:
             if part.get("thought"):
                 continue
-            text += part.get("text", "")
-            if "functionCall" in part:
+            if part.get("text") is not None:
+                text += checked_text(part["text"])
+            if part.get("functionCall") is not None:
                 fn = part["functionCall"]
                 i = len(self.proposals)
                 self.add(
                     i,
-                    fn.get("id", f"gemini-{i}"),
+                    fn.get("id") or f"gemini-{i}",
                     fn["name"],
-                    json.dumps(fn.get("args", {})),
+                    json.dumps({} if fn.get("args") is None else fn["args"]),
                     done=True,
                     signature=part.get("thoughtSignature"),
                 )
+                self.proposals[i].synthetic_id = not fn.get("id")
         if candidate.get("finishReason"):
             self.stop(candidate["finishReason"])
         return text
@@ -293,16 +311,20 @@ class Decoder:
     def ollama(self, f: dict[str, Any]) -> str:
 
         msg = f["message"]
-        for tool in msg.get("tool_calls", []):
+        for tool in msg.get("tool_calls") or []:
             fn = tool["function"]
             i = len(self.proposals)
             self.add(
-                i, tool.get("id", f"ollama-{i}"), fn["name"], json.dumps(fn["arguments"]), done=True
+                i,
+                tool.get("id") or f"ollama-{i}",
+                fn["name"],
+                json.dumps(fn["arguments"]),
+                done=True,
             )
         if f["done"] is True:
-            self.stop(f.get("done_reason", "stop"))
+            self.stop(f.get("done_reason") or "stop")
             self.counts(f.get("prompt_eval_count"), f.get("eval_count"))
-        return checked_text(msg.get("content", ""))
+        return "" if msg.get("content") is None else checked_text(msg["content"])
 
     def finish(self, request: ModelRequest) -> tuple[list[ToolCall], dict[str, Scalar] | None]:
         if not self.complete:
@@ -319,7 +341,11 @@ class Decoder:
             try:
                 calls.append(
                     ToolCall(
-                        id=part.id, name=part.name, arguments=arguments, signature=part.signature
+                        id=part.id,
+                        name=part.name,
+                        arguments=arguments,
+                        signature=part.signature,
+                        synthetic_id=part.synthetic_id,
                     )
                 )
             except ValueError:

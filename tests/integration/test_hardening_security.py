@@ -460,3 +460,28 @@ async def test_expanded_sdk_and_cli_parity(tmp_path: Path) -> None:
         sb_res = json.loads(cli("sandbox", "check", *conn, "/usr/bin/python3", "--network").stdout)
         assert sb_res["allowed"] is False
         assert cli("memory", "delete", *conn, m.id, "--revision", str(m.revision)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "Bearer " + "a" * 30 + "==",
+        "Bearer " + "a" * 31 + "-",
+        "sk-" + "a" * 19 + "-",
+        "sk-ant-" + "a" * 20 + "-",
+        "AIza" + "a" * 34 + "-",
+        "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 10 + "-",
+    ],
+)
+def test_secret_detection_includes_nonword_suffixes(sample):
+    assert detect_secrets(sample)
+    redacted = redact_secrets(sample)
+    assert redacted.startswith("[REDACTED:") and redacted.endswith("]")
+
+
+def test_preflight_tolerates_deeply_nested_prompt():
+    from agentos.models import TokenEstimateRequest
+    from agentos_server.flight_recorder import estimate_tokens
+
+    result = estimate_tokens(TokenEstimateRequest(prompt="[" * 6000 + "]" * 6000))
+    assert result.prompt_bytes == 12000

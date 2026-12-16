@@ -76,6 +76,8 @@ async def reserve(
     # Reserve the full configured window, including room for tokenizer variance.
     tokens = candidate.context_tokens
     amount = price.cost(tokens, request.max_output_tokens) if price else None
+    if request.max_cost_nanos is not None and (amount is None or amount > request.max_cost_nanos):
+        raise ProviderError("budget_exhausted")
     async with engine.begin() as db:
         locked = await db.scalar(
             select(workspaces.c.id).where(workspaces.c.id == scope).with_for_update()
@@ -126,6 +128,8 @@ async def settle(
         inputs, outputs = 0, 0
     known = inputs is not None and outputs is not None
     cost = price.cost(inputs or 0, outputs or 0) if price and known else None
+    if error and error.rejected:
+        cost = 0
     changes = {
         "state": ("failed" if error else "settled") if known else "unknown",
         "reason": error.code if error else None,

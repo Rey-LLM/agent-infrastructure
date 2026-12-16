@@ -171,7 +171,8 @@ def public_address(value: str) -> bool:
         and not (
             isinstance(address, ipaddress.IPv6Address)
             and (
-                address.ipv4_mapped
+                address.is_site_local
+                or address.ipv4_mapped
                 or address.sixtofour
                 or address.teredo
                 or address in ipaddress.ip_network("64:ff9b::/96")

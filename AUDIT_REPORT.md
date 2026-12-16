@@ -1,5 +1,47 @@
 # Engineering audit
 
+## Release candidate review on 2026-12-16
+
+The Gemini handoff reported **19** issues. Its detailed report against the code present at `8af0cc3` actually contains **24** numbered findings. The table uses the original identifiers so all can be checked without publishing private session logs. These are engineering findings of varying severity. Several describe related symptoms. No separate list identifies which 19 the summary counted.
+
+| ID | Finding verified in the baseline | Resolution and regression coverage |
+| --- | --- | --- |
+| 1.1 | Dry run could select an unpriced candidate with a workspace cap. | Skip it before dispatch and continue to a priced candidate. Both request and SQL checks require room for the full hold. |
+| 1.2 | Concurrent calls could pass the same RPM slot. | Record the slot before awaiting SQL, release it on failed admission and use the earliest expiry. |
+| 1.3 | Provider failures could clear circuit history. | Count provider outages and clear history on success. |
+| 1.4 | The configured TPM bound was unused. | Reserve estimated input plus maximum output locally for a rolling minute and reconcile known counts. |
+| 2.1 | A definite refusal without prices made all costs unknown. | Record zero for a rejected dispatch. |
+| 2.2 | Excessive usage could inflate the ledger. | Discard invalid counts and retain the bounded reservation as unknown. |
+| 2.3 | Repeated cancellation could interrupt settlement. | Drain settlement before propagating cancellation. Process death can still leave a hold. |
+| 3.1 | Deprecated IPv6 site-local addresses passed public filtering. | Reject the site-local range. |
+| 3.2 | Retry delay parsing failed on dates and unusual digits. | Bound ASCII seconds and HTTP dates, ignore invalid values. |
+| 4.1 | Empty Chat Completions stream frames were rejected. | Allow empty choices while still requiring a valid completion. |
+| 4.2 | Nullable Ollama fields broke decoding. | Normalize optional tool and terminal fields. |
+| 4.3 | Nullable Anthropic cache counters failed accounting. | Treat absent optional counters as zero. |
+| 4.4 | Gemini usage-only frames, nullable parts and native identifiers were mishandled. | Preserve native IDs and mark generated ones explicitly. Exercise final usage and nullable fields. |
+| 4.5 | Failed Responses requests appeared truncated. | Separate failed and incomplete terminal states. |
+| 4.6 | Bundle metadata could misrepresent approval, model and tool requirements. | Recompute the manifest from the validated workflow on import. A matching digest does not authenticate the publisher. |
+
+Backend checks live in `tests/integration/test_providers.py`, `test_free_budget_gateway.py` and `test_flight_recorder_and_templates.py`. Separate hardening probes cover credential suffixes ending in punctuation or padding and deeply nested JSON in token preflight (`test_hardening_security.py`). Secret pattern matching is heuristic.
+
+### Control plane findings
+
+| ID | Finding verified in the baseline | Resolution |
+| --- | --- | --- |
+| 5.1 | Rounding masked small charges and lost integer precision. | Format decimal strings to nanodollars. Use source digits for large integers when available and show unknown amounts as unpriced. |
+| 5.2 | Refreshes duplicated rows, lost selections and hid a locked budget. | Discard superseded responses, preserve valid selections and identify the lock. |
+| 5.3 | Late diagnosis results overwrote a different panel and stale diagnoses persisted. | Check the active run and live placeholder. Invalidate cached results on inspection. |
+| 5.4 | Session switches reused another revision and path input was unchecked. | Validate the resource ID, clear the revision and fields on change, ignore superseded responses. |
+| 5.5 | A required workflow output appeared deselectable. | Use a radio control for the sole output. |
+| 5.6 | Focus handlers assumed an active element. | Guard both reads with optional chaining. |
+| 5.7 | Clipboard denial and disconnected filters could produce unhandled errors. | Copy displayed artifact JSON, handle denial and use connection-aware refresh. |
+| 5.8 | Debugger, palette and filter controls lacked accessible selection state. | Synchronize focus, labels, keyboard navigation, selected options and pressed states. |
+| 5.9 | End-of-trace instantaneous spans could disappear. | Leave room for the minimum two-unit bar. |
+
+`tests/browser/dashboard.spec.cjs` exercises the two Chrome journeys, including delayed errors, session changes, clipboard denial, small charges, overlapping refreshes and keyboard controls. Focus nullability and the exact end-of-trace coordinate were also checked in source. Assistive technology and other browser engines remain unverified.
+
+## Earlier engineering review
+
 Inspected main at `216dc3a` on Windows x64. Scope included the local and hosted composition roots, SQL and migration history, workers, gateway, recovery, broker, memory, MCP, SDK, dashboard and deployment files. This is a risk-based engineering review. Passing tests establish behavior in the tested scenarios only.
 
 ## Data protection

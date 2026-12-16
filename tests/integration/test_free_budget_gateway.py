@@ -223,8 +223,10 @@ async def test_routing_modes_and_unknown_pricing_never_free(engine, workspace):
         route="mixed", classification="public", prompt="hello", routing_mode="local_only"
     )
     local_plan = gateway.explain(local_req)
-    assert local_plan.selected_provider == "unpriced_local"
+    assert local_plan.selected_provider == "local_llama"
+    assert (await gateway.generate(workspace, local_req, uuid4().hex)).provider == "local_llama"
     local_reasons = {d.provider: d.reason for d in local_plan.decisions}
+    assert local_reasons["unpriced_local"] == "unpriced_route"
     assert local_reasons["paid_premium"] == "non_local_denied"
     assert local_reasons["free_cloud"] == "non_local_denied"
     assert local_reasons["budget_cloud"] == "non_local_denied"
@@ -257,7 +259,7 @@ async def test_routing_modes_and_unknown_pricing_never_free(engine, workspace):
     with pytest.raises(ProviderError, match="budget_exhausted"):
         await tight_gateway.generate(workspace, quality_req, uuid4().hex)
 
-    assert seen == ["qwen2.5-local", "gpt-4.1"]
+    assert seen == ["qwen2.5-local", "qwen2.5-local", "gpt-4.1"]
 
 
 @pytest.mark.asyncio

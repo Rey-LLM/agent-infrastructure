@@ -1,6 +1,12 @@
 # Development status
 
-## Current phase and Git
+## Release candidate checks on 2026-12-16
+
+Continued from `8af0cc3`, including the Gemini gateway, workflows, docs and dashboard. The [audit reconciliation](AUDIT_REPORT.md) tracks 24 numbered findings in the detailed report behind the 19-item summary. Backend changes cover 1.1–4.6 plus secret masking and preflight depth. The offline provider, free-budget and flight-recorder suites passed 72 tests. Seven focused hardening checks passed. The disposable PostgreSQL and Qdrant lane passed 51 tests. See [contributing](CONTRIBUTING.md) for local commands. Schema remains `0011_schedule_cron_and_indexes`.
+
+Dashboard findings 5.1–5.9 are addressed within the existing interface. `npm test --prefix tests/browser` passed both scenarios on Chrome 159. The complete Python 3.12 offline suite passed 184 tests. A local LM Studio 24B workflow completed with 347 tokens on the repeat run. A restart preserved the checkpoint and the one-call, zero-cost cap. The unauthenticated runs request returned 401 and the excess model request returned 429. Next gate is clean distribution installation and the complete release matrix. Per-process rate limits and conservative holds after abrupt termination remain limitations.
+
+## Prior milestones
 
 Reviewed main from `216dc3a` through `3e0e94f`. Persistence safeguards shipped at `ab01331`. Checkpoint forks and replay corrections shipped at `1f6cd15`. The Chrome-tested dashboard shipped at `ad2ac5f`. Hosted startup and PostgreSQL provisioning shipped at `3316b8a`. Scheduler recovery and wake-ups shipped at `ec1a065`. CLI credential protection shipped at `55e65bc`. Evaluation validity shipped at `3e0e94f`.
 

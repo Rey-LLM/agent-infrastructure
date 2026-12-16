@@ -323,7 +323,7 @@
               <button class="subtab" data-subtab="tools" role="tab" type="button">Tools</button>
             </div>
 
-            <div id="run-subpanel" class="subpanel-body">
+            <div id="run-subpanel" role="tabpanel" tabindex="0" class="subpanel-body">
               <div class="empty-inline">Select a run to inspect step attempts, diagnosis, traces, checkpoints, and offline replay diffs.</div>
             </div>
           </div>
@@ -676,7 +676,7 @@
     <div class="cmd-box">
       <div class="cmd-input-row">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
-        <input id="cmd-input" type="text" placeholder="Jump to section, load template, or run action…" autocomplete="off" aria-label="Filter commands">
+        <input id="cmd-input" role="combobox" aria-controls="cmd-results" aria-autocomplete="list" aria-expanded="false" type="text" placeholder="Jump to section, load template, or run action…" autocomplete="off" aria-label="Filter commands">
         <kbd>Esc</kbd>
       </div>
       <div id="cmd-results" class="cmd-results" role="listbox"></div>
