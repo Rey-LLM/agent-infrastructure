@@ -9,6 +9,7 @@ RevisionId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 PluginName = Annotated[str, Field(pattern=r"^plugin_[a-z0-9_]{1,57}$")]
 McpToolName = Annotated[str, Field(pattern=r"^mcp_[a-z0-9_]{1,59}$")]
 Term = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
+RoutingMode = Literal["configured", "free_only", "local_only", "budget_controlled", "quality_first"]
 
 
 class Step(BaseModel):
@@ -31,6 +32,8 @@ class FixtureAgent(Step):
     tool_revision: RevisionId | None = None
     memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
     required_terms: Annotated[tuple[Term, ...], Field(min_length=1, max_length=8)]
+    model_route: ResourceId | None = None
+    routing_mode: RoutingMode | None = None
 
 
 class Join(Step):
@@ -85,3 +88,31 @@ class WorkflowSummary(BaseModel):
     output: ResourceId
     max_model_calls: int
     max_tool_calls: int
+
+
+class WorkflowTemplate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    id: ResourceId
+    name: str
+    category: Literal[
+        "offline_review", "approvals", "memory", "branching", "multi_agent", "model_gateway"
+    ]
+    description: str
+    requires_gateway: bool = False
+    requires_artifacts: bool = False
+    default_workflow_id: ResourceId
+    spec: WorkflowSpec
+
+
+class PortableWorkflowBundle(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    bundle_version: Literal[1] = 1
+    workflow_id: ResourceId
+    revision: RevisionId
+    sha256: RevisionId
+    required_tools: tuple[str, ...] = ()
+    required_model_routes: tuple[ResourceId, ...] = ()
+    requires_approval: bool = False
+    spec: WorkflowSpec

@@ -71,7 +71,7 @@ def build_request(provider: Provider, request: ModelRequest, stream: bool) -> di
                 ]
             if schema:
                 params.update(responseMimeType="application/json", responseJsonSchema=schema)
-        case "ollama" | "compatible":
+        case "ollama" | "compatible" | "llama_cpp":
             data["messages"] = messages
             if functions:
                 data["tools"] = [{"type": "function", "function": f} for f in functions]

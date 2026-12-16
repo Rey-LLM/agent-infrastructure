@@ -1,0 +1,48 @@
+{
+  "providers": {
+    "ollama_local": {
+      "family": "ollama",
+      "model": "qwen2.5:7b-instruct",
+      "endpoint": "http://127.0.0.1:11434/api/chat",
+      "context_tokens": 8192,
+      "tier": "local",
+      "quality_tier": "standard",
+      "tools": true,
+      "structured": true,
+      "price": {
+        "version": "local-zero",
+        "input_nanos": 0,
+        "output_nanos": 0
+      }
+    },
+    "llama_cpp_local": {
+      "family": "llama_cpp",
+      "model": "local-gguf",
+      "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+      "context_tokens": 8192,
+      "tier": "local",
+      "quality_tier": "standard",
+      "tools": true,
+      "structured": true,
+      "price": {
+        "version": "local-zero",
+        "input_nanos": 0,
+        "output_nanos": 0
+      }
+    }
+  },
+  "routes": {
+    "free-review": {
+      "classification": "local",
+      "default_mode": "free_only",
+      "timeout_seconds": 30,
+      "candidates": [
+        "ollama_local",
+        "llama_cpp_local"
+      ]
+    }
+  },
+  "max_calls": 100,
+  "max_tokens": 500000,
+  "max_cost_nanos": 0
+}

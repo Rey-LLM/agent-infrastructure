@@ -345,6 +345,11 @@ input, textarea, select, .toolbar { max-width: 100%; min-width: 0; }
 .kpi-val { font-weight: 600; font-size: 30px; font-variant-numeric: tabular-nums; }
 .attempt { margin: 0 0 6px 4px; padding: 10px 14px; border-left: 3px solid #5884c6; }
 .attempt .row-sub { font-variant-numeric: tabular-nums; }
+.diag-card { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+.diag-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+.stat-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.stat-chip { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.table-wrap { width: 100%; overflow-x: auto; }
 @media (max-width: 1024px) {
   .shell { display: block; }
   .workspace { padding: 16px; }

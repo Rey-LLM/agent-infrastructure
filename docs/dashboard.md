@@ -22,14 +22,19 @@ Open `http://127.0.0.1:8765/ui` in a local browser and paste the contents of `lo
 
 ![Run inspector with the actual approval and resumption attempts](images/attempts.png)
 
+![Run inspector failure diagnosis with actionable remediation and safe checkpoint fork point](images/diagnosis.png)
+
+![Free and Budget Model Gateway studio with live routing explanations, provider health, and token preflight](images/gateway.png)
+
 ## Features
 
-- **Workspace Overview**: KPI cards (`/api/v1/metrics`), tool catalog (`/api/v1/tools`), pending approval badge, and recent runs feed.
-- **Visual DAG Workflow Studio**: interactive drag-and-drop SVG DAG canvas with zoom controls, curved edges, preset templates (Release Review, Approval-Gated Publish, Memory Review, Conditional Branch), live Node Inspector drawer, published workflow library (`/api/v1/workflows`), validation, publication, and run execution.
-- **Runs, Execution Graph & Offline Replay**: live status-colored execution DAG, step/attempt/event/tool tabs, durable checkpoints with confirmed forks, offline replay diff table, and proportional trace waterfall with OTLP JSON export.
+- **Workspace Overview**: KPI cards (`/api/v1/metrics`), tool catalog (`/api/v1/tools`), one-click zero-credit offline demo starter, pending approval badge, and recent runs feed.
+- **Visual DAG Workflow Studio**: interactive drag-and-drop SVG DAG canvas with zoom controls, curved edges, 6 preset templates (Release Review, Approval-Gated Publish, Memory Review, Conditional Branch, Multi-Agent Incident Triage, Free & Local Model Gateway Review), live Node Inspector drawer (including optional `model_route` and `routing_mode`), portable workflow bundle export/import, validation, publication, and run execution.
+- **Runs, Diagnosis, Flight Recorder & Offline Replay**: live status-colored execution DAG, Attempts, automatic **Diagnosis** subtab (root cause, remediations, one-click Fork Safe Checkpoint, node timeline), sanitized SHA-256 **Flight Recorder** download, Events/Tools/Checkpoints tabs, offline replay diff table, and proportional trace waterfall with OTLP JSON export.
 - **Approvals & Artifacts Center**: filterable durable approval queue with reason entry and one-click Approve/Deny, plus SHA-256 verified artifact preview and copy.
 - **Evaluations & Regression Studio**: interactive offline evaluation suite runner and side-by-side baseline vs candidate regression comparison.
-- **Model Gateway, Schedules, Memory, Session State & Sandbox**: inspect gateway routes and budget progress bars, create interval or 5-field cron schedules with Run Now / Pause / Resume / Cancel, manage private memory and optimistic session state history, inspect MCP servers, and run safe sandbox policy dry-run checks.
+- **Free & Budget Model Gateway Studio**: workspace budget bars and SQL usage/cost analytics, live provider health & rate-limit monitor, dry-run **Explain Route** tester (`free_only`, `local_only`, `budget_controlled`, `quality_first`, `configured`), loopback local model discovery (Ollama / `llama.cpp` / OpenAI-compatible), preflight **Token Estimator**, and curated local & free-tier provider presets.
+- **Schedules, Memory, Session State & Sandbox**: create interval or 5-field cron schedules with Run Now / Pause / Resume / Cancel, manage private memory and optimistic session state history, inspect MCP servers, and run safe sandbox policy dry-run checks.
 
 ## Security controls
 

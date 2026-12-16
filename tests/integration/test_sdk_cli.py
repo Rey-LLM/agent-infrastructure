@@ -182,3 +182,34 @@ def test_cli_explicit_credentials_and_transport(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert main(["runs", "list", "--url", api, "--token-stdin"]) == 5
     assert token not in capsys.readouterr().err
+
+
+def test_sdk_rejects_http_redirects_without_following():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[str] = []
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(307)
+            self.send_header("Location", "http://127.0.0.1/redirected")
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as httpd:
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+        worker.start()
+        try:
+            client = AgentOSClient(f"http://127.0.0.1:{httpd.server_port}", token="synthetic-token")
+            with pytest.raises(AgentOSError) as exc:
+                client.get_workspace("local")
+            assert exc.value.status == 307
+            assert exc.value.code == "redirect_denied"
+            assert seen == ["/api/v1/workspaces/local"]
+        finally:
+            httpd.shutdown()
+            worker.join()

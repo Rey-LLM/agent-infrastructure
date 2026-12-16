@@ -119,8 +119,12 @@
               <option value="approval_publish">Template: Approval-Gated Publish Journey</option>
               <option value="memory_review">Template: Memory-Augmented Review</option>
               <option value="conditional_branch">Template: Conditional Branch &amp; Transform</option>
+              <option value="multi_agent_triage">Template: Multi-Agent Incident Triage (3 Specialists)</option>
+              <option value="free_gateway_review">Template: Free &amp; Local Model Gateway Review</option>
             </select>
             <button id="load-template-btn" class="btn">Load Template</button>
+            <button id="import-bundle-btn" class="btn">Import Bundle</button>
+            <input id="import-bundle-file" type="file" accept=".json,application/json" class="hidden" aria-label="Import Portable Workflow Bundle">
           </div>
         </div>
 
@@ -217,6 +221,7 @@
               <div class="toolbar">
                 <button id="review-run-btn" class="btn btn-ok btn-sm hidden">Review approval</button>
                 <button id="replay-run-btn" class="btn btn-primary btn-sm">Offline Replay</button>
+                <button id="flight-recorder-btn" class="btn btn-sm">Flight Recorder</button>
                 <button id="export-otlp-btn" class="btn btn-sm">Export OTLP</button>
                 <button id="cancel-run-btn" class="btn btn-danger btn-sm">Cancel Run</button>
               </div>
@@ -224,6 +229,7 @@
             <svg id="run-dag-canvas" viewBox="0 0 720 180" class="dag-svg mini-svg"></svg>
             <div class="subtabs">
               <button class="subtab active" data-subtab="steps">Attempts</button>
+              <button class="subtab" data-subtab="diagnosis">Diagnosis</button>
               <button class="subtab" data-subtab="events">Events</button>
               <button class="subtab" data-subtab="tools">Tools</button>
               <button class="subtab" data-subtab="checkpoints">Checkpoints</button>
@@ -321,21 +327,75 @@
       <section id="tab-gateway" class="panel">
         <div class="panel-header">
           <div>
-            <h1>Model Gateway &amp; Budget Ledger</h1>
-            <p class="muted">Inspect configured provider routes, declared capabilities, and workspace token/cost budgets.</p>
+            <h1>Free &amp; Budget Model Gateway</h1>
+            <p class="muted">Inspect routing modes, provider health, local discovery, transparent routing explanations, token preflight, and cost analytics.</p>
           </div>
-          <button id="refresh-gateway" class="btn">Refresh</button>
+          <div class="toolbar">
+            <button id="discover-models-btn" class="btn">Discover Local Models</button>
+            <button id="refresh-gateway" class="btn">Refresh</button>
+          </div>
         </div>
-        <div id="gateway-state-banner" class="card muted">Connect to inspect Model Gateway configuration (requires <code>--enable-gateway</code>).</div>
+        <div id="gateway-state-banner" class="card muted">Connect to inspect Model Gateway configuration (requires <code>--enable-gateway</code> for live routing).</div>
+
         <div class="split-2 mt-16">
           <div class="card">
-            <div class="card-head"><h3>Workspace Budget</h3></div>
+            <div class="card-head"><h3>Workspace Budget &amp; Analytics</h3></div>
             <div id="gateway-budget-box" class="form-stack"></div>
+            <div id="gateway-analytics-box" class="form-stack mt-12"></div>
           </div>
           <div class="card">
-            <div class="card-head"><h3>Approved Routes &amp; Capabilities</h3></div>
-            <div id="gateway-routes-list" class="scroll-list"></div>
+            <div class="card-head"><h3>Approved Routes &amp; Provider Health</h3></div>
+            <div id="gateway-routes-list" class="scroll-list compact-list"></div>
+            <div class="card-head sub-head"><h3>Rate-Limit &amp; Circuit Monitor</h3></div>
+            <div id="gateway-health-list" class="scroll-list compact-list"></div>
           </div>
+        </div>
+
+        <div class="split-2 mt-16">
+          <div class="card">
+            <div class="card-head"><h3>Routing Explanation Tester (Dry-Run)</h3></div>
+            <div class="form-stack">
+              <div class="toolbar">
+                <select id="gw-explain-route" aria-label="Route to Explain"></select>
+                <select id="gw-explain-mode" aria-label="Routing Mode">
+                  <option value="free_only">Mode: free_only (zero-cost verified)</option>
+                  <option value="local_only">Mode: local_only (127.0.0.1 only)</option>
+                  <option value="budget_controlled">Mode: budget_controlled (cheapest)</option>
+                  <option value="quality_first">Mode: quality_first (highest tier)</option>
+                  <option value="configured">Mode: configured (operator order)</option>
+                </select>
+                <input id="gw-explain-max-cost" type="number" min="0" placeholder="max_cost_nanos (opt)" aria-label="Max cost in nanodollars">
+              </div>
+              <textarea id="gw-explain-prompt" class="code-editor tiny-editor" aria-label="Routing test prompt" placeholder="Test prompt for dry-run routing explanation...">Verify migration and rollback checklist.</textarea>
+              <div class="toolbar">
+                <button id="gw-explain-btn" class="btn btn-primary btn-sm">Explain Route (0 cost)</button>
+                <span id="gw-explain-summary" class="small muted"></span>
+              </div>
+              <div id="gw-explain-result" class="scroll-list compact-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Token Preflight &amp; Local Discovery</h3></div>
+            <div class="form-stack">
+              <textarea id="gw-est-prompt" class="code-editor tiny-editor" aria-label="Prompt for token estimation" placeholder="Paste prompt or JSON payload to estimate tokens and compaction savings..."></textarea>
+              <div class="toolbar">
+                <input id="gw-est-max-out" type="number" value="256" min="1" max="8192" aria-label="Max output tokens">
+                <button id="gw-estimate-btn" class="btn btn-primary btn-sm">Estimate Tokens</button>
+              </div>
+              <pre id="gw-estimate-out" class="code-box">Run a preflight token check to inspect conservative holds, JSON compaction savings, and provider fit.</pre>
+              <div class="card-head sub-head"><h3>Loopback Discovery Results</h3></div>
+              <div id="gw-discover-list" class="scroll-list compact-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Local &amp; Free-Tier Provider Presets</h3>
+            <span class="small muted">Templates with zero embedded credentials</span>
+          </div>
+          <div id="gw-presets-list" class="scroll-list compact-list"></div>
         </div>
       </section>
 

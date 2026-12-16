@@ -336,7 +336,9 @@ async def replay_run(db: AsyncConnection, workspace_id: str, run_id: str) -> Rep
         elif rec_status == "cancelled":
             reason = "cancelled_step"
         elif not skip and isinstance(node, FixtureAgent):
-            if node.memory_query:
+            if node.model_route:
+                reason = "uncaptured_model_output"
+            elif node.memory_query:
                 reason = "uncaptured_memory"
             elif node.tools and node.tools[0].startswith(("plugin_", "mcp_")):
                 reason = "uncaptured_tool_output"

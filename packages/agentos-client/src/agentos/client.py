@@ -27,9 +27,16 @@ from agentos.memory import (
 )
 from agentos.models import (
     BudgetSnapshot,
+    GatewayAnalytics,
     ModelRequest,
     ModelResult,
     ModelRoute,
+    ProviderDiscoveryResult,
+    ProviderHealthView,
+    ProviderPreset,
+    RoutingExplanation,
+    TokenEstimateRequest,
+    TokenEstimateResult,
     UsageAttempt,
 )
 from agentos.observability import (
@@ -39,7 +46,14 @@ from agentos.observability import (
     SpanView,
     WorkspaceMetrics,
 )
-from agentos.recovery import CheckpointView, ReplayResult, ScheduleCreate, ScheduleView
+from agentos.recovery import (
+    CheckpointView,
+    FlightRecorderBundle,
+    ReplayResult,
+    RunDiagnosis,
+    ScheduleCreate,
+    ScheduleView,
+)
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.security import (
     ApprovalDecision,
@@ -52,7 +66,13 @@ from agentos.security import (
     SandboxStatus,
 )
 from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
-from agentos.workflows import WorkflowRevision, WorkflowSpec, WorkflowSummary
+from agentos.workflows import (
+    PortableWorkflowBundle,
+    WorkflowRevision,
+    WorkflowSpec,
+    WorkflowSummary,
+    WorkflowTemplate,
+)
 
 
 class AgentOSError(RuntimeError):
@@ -171,6 +191,8 @@ class AgentOSClient:
         else:
             assert last_exc is not None
             raise last_exc
+        if 300 <= resp.status < 400:
+            raise AgentOSError(resp.status, "redirect_denied", "Redirects are not followed")
         if resp.status >= 400:
             try:
                 prob = Problem.model_validate_json(raw)
@@ -259,6 +281,21 @@ class AgentOSClient:
 
     def get_workflow(self, workflow_id: str, revision: str) -> WorkflowRevision:
         data = self._request_bytes("GET", f"/api/v1/workflows/{workflow_id}/revisions/{revision}")
+        return self._parse(WorkflowRevision, data)
+
+    def list_templates(self) -> list[WorkflowTemplate]:
+        return self._parse_list(WorkflowTemplate, self._request_bytes("GET", "/api/v1/templates"))
+
+    def export_workflow(self, workflow_id: str, revision: str) -> PortableWorkflowBundle:
+        data = self._request_bytes(
+            "GET", f"/api/v1/workflows/{workflow_id}/revisions/{revision}/export"
+        )
+        return self._parse(PortableWorkflowBundle, data)
+
+    def import_workflow(self, bundle: PortableWorkflowBundle | dict[str, Any]) -> WorkflowRevision:
+        data = self._request_bytes(
+            "POST", "/api/v1/workflows/import", body=self._encode_json(bundle)
+        )
         return self._parse(WorkflowRevision, data)
 
     # Runs
@@ -470,6 +507,38 @@ class AgentOSClient:
             self._request_bytes("POST", "/api/v1/models/generate", body=self._encode_json(request)),
         )
 
+    def model_explain(self, request: ModelRequest | dict[str, Any]) -> RoutingExplanation:
+        return self._parse(
+            RoutingExplanation,
+            self._request_bytes("POST", "/api/v1/models/explain", body=self._encode_json(request)),
+        )
+
+    def model_health(self) -> list[ProviderHealthView]:
+        return self._parse_list(
+            ProviderHealthView, self._request_bytes("GET", "/api/v1/models/health")
+        )
+
+    def model_discover(self) -> list[ProviderDiscoveryResult]:
+        return self._parse_list(
+            ProviderDiscoveryResult, self._request_bytes("POST", "/api/v1/models/discover")
+        )
+
+    def model_analytics(self) -> GatewayAnalytics:
+        return self._parse(GatewayAnalytics, self._request_bytes("GET", "/api/v1/models/analytics"))
+
+    def model_presets(self) -> list[ProviderPreset]:
+        return self._parse_list(
+            ProviderPreset, self._request_bytes("GET", "/api/v1/models/presets")
+        )
+
+    def estimate_tokens(
+        self, request: TokenEstimateRequest | dict[str, Any]
+    ) -> TokenEstimateResult:
+        return self._parse(
+            TokenEstimateResult,
+            self._request_bytes("POST", "/api/v1/models/estimate", body=self._encode_json(request)),
+        )
+
     # Evaluations, Tracing & Metrics
     def run_eval_suite(self, suite: EvalSuiteRequest | dict[str, Any]) -> EvalRunView:
         return EvalRunView.model_validate(
@@ -521,6 +590,17 @@ class AgentOSClient:
 
     def replay_run(self, run_id: str) -> ReplayResult:
         return ReplayResult.model_validate(self._request("POST", f"/api/v1/runs/{run_id}/replay"))
+
+    def diagnose_run(self, run_id: str) -> RunDiagnosis:
+        return self._parse(
+            RunDiagnosis, self._request_bytes("GET", f"/api/v1/runs/{run_id}/diagnosis")
+        )
+
+    def export_flight_recorder(self, run_id: str) -> FlightRecorderBundle:
+        return self._parse(
+            FlightRecorderBundle,
+            self._request_bytes("GET", f"/api/v1/runs/{run_id}/flight-recorder"),
+        )
 
     def fork_checkpoint(self, checkpoint_id: str, *, idempotency_key: str | None = None) -> RunView:
         key = idempotency_key or uuid4().hex
@@ -763,3 +843,40 @@ class AsyncAgentOSClient:
 
     async def model_budget(self) -> BudgetSnapshot:
         return await asyncio.to_thread(self._sync.model_budget)
+
+    async def model_explain(self, request: ModelRequest | dict[str, Any]) -> RoutingExplanation:
+        return await asyncio.to_thread(self._sync.model_explain, request)
+
+    async def model_health(self) -> list[ProviderHealthView]:
+        return await asyncio.to_thread(self._sync.model_health)
+
+    async def model_discover(self) -> list[ProviderDiscoveryResult]:
+        return await asyncio.to_thread(self._sync.model_discover)
+
+    async def model_analytics(self) -> GatewayAnalytics:
+        return await asyncio.to_thread(self._sync.model_analytics)
+
+    async def model_presets(self) -> list[ProviderPreset]:
+        return await asyncio.to_thread(self._sync.model_presets)
+
+    async def estimate_tokens(
+        self, request: TokenEstimateRequest | dict[str, Any]
+    ) -> TokenEstimateResult:
+        return await asyncio.to_thread(self._sync.estimate_tokens, request)
+
+    async def list_templates(self) -> list[WorkflowTemplate]:
+        return await asyncio.to_thread(self._sync.list_templates)
+
+    async def export_workflow(self, workflow_id: str, revision: str) -> PortableWorkflowBundle:
+        return await asyncio.to_thread(self._sync.export_workflow, workflow_id, revision)
+
+    async def import_workflow(
+        self, bundle: PortableWorkflowBundle | dict[str, Any]
+    ) -> WorkflowRevision:
+        return await asyncio.to_thread(self._sync.import_workflow, bundle)
+
+    async def diagnose_run(self, run_id: str) -> RunDiagnosis:
+        return await asyncio.to_thread(self._sync.diagnose_run, run_id)
+
+    async def export_flight_recorder(self, run_id: str) -> FlightRecorderBundle:
+        return await asyncio.to_thread(self._sync.export_flight_recorder, run_id)

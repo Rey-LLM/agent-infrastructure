@@ -1,13 +1,16 @@
-"""The only outbound HTTP transport for model calls."""
+"""The only outbound HTTP transport and loopback capability discovery for model calls."""
 
 import json
 import math
 import os
 import socket
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
+from agentos.models import ProviderDiscoveryResult
 from aiohttp.abc import ResolveResult
 from aiohttp.resolver import ThreadedResolver
 
@@ -15,6 +18,7 @@ from agentos_server.providers.config import Provider, ProviderError, public_addr
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_FRAME = 256 * 1024
+DISCOVERY_MAX_BYTES = 256 * 1024
 
 
 class PublicResolver(ThreadedResolver):
@@ -70,6 +74,17 @@ def decode(raw: bytes | str) -> dict[str, Any]:
         return data
     except (ValueError, RecursionError):
         raise ProviderError("malformed_response") from None
+
+
+def _parse_retry_after(header_value: str | None) -> int | None:
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if raw.isdigit():
+        seconds = int(raw)
+        if seconds > 0:
+            return min(seconds, 300)
+    return None
 
 
 async def frames(
@@ -140,6 +155,7 @@ async def dispatch(
                         "rate_limited" if status == 429 else "unavailable",
                         retryable=True,
                         rejected=True,
+                        retry_after_seconds=_parse_retry_after(response.headers.get("Retry-After")),
                     )
                 if status != 200:
                     raise ProviderError(
@@ -156,3 +172,130 @@ async def dispatch(
         raise ProviderError("provider_timeout") from None
     except aiohttp.ClientError:
         raise ProviderError("interrupted_response") from None
+
+
+async def _read_bounded_json(response: aiohttp.ClientResponse) -> dict[str, Any]:
+    raw = bytearray()
+    async for chunk in response.content.iter_chunked(16384):
+        raw.extend(chunk)
+        if len(raw) > DISCOVERY_MAX_BYTES:
+            raise ProviderError("response_limit")
+    return decode(bytes(raw))
+
+
+async def discover_local_provider(
+    name: str, provider: Provider, *, timeout_seconds: float = 2.0
+) -> ProviderDiscoveryResult:
+    """Safely discover loaded models on a configured loopback provider without external egress."""
+    if not provider.local:
+        return ProviderDiscoveryResult(
+            provider=name,
+            family=provider.family,
+            local=False,
+            reachable=False,
+            status="skipped_remote",
+            configured_model=provider.model,
+            configured_model_available=None,
+            discovered_models=(),
+            latency_ms=None,
+        )
+    parsed = urlsplit(provider.url)
+    origin = f"http://127.0.0.1:{parsed.port}"
+    probe_path = "/api/tags" if provider.family == "ollama" else "/v1/models"
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(timeout_seconds, 1.0))
+    start = time.monotonic()
+    try:
+        async with aiohttp.ClientSession(
+            trust_env=False,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=timeout,
+            auto_decompress=False,
+        ) as client:
+            if provider.family == "llama_cpp":
+                async with client.get(f"{origin}/health", allow_redirects=False) as health_resp:
+                    if health_resp.status >= 500:
+                        return ProviderDiscoveryResult(
+                            provider=name,
+                            family=provider.family,
+                            local=True,
+                            reachable=False,
+                            status="http_error",
+                            configured_model=provider.model,
+                            configured_model_available=False,
+                            discovered_models=(),
+                            latency_ms=int((time.monotonic() - start) * 1000),
+                        )
+            async with client.get(
+                f"{origin}{probe_path}",
+                headers={"Accept-Encoding": "identity"},
+                allow_redirects=False,
+            ) as resp:
+                elapsed = int((time.monotonic() - start) * 1000)
+                if resp.status != 200:
+                    return ProviderDiscoveryResult(
+                        provider=name,
+                        family=provider.family,
+                        local=True,
+                        reachable=False,
+                        status="http_error",
+                        configured_model=provider.model,
+                        configured_model_available=None,
+                        discovered_models=(),
+                        latency_ms=elapsed,
+                    )
+                payload = await _read_bounded_json(resp)
+    except ProviderError:
+        return ProviderDiscoveryResult(
+            provider=name,
+            family=provider.family,
+            local=True,
+            reachable=True,
+            status="malformed",
+            configured_model=provider.model,
+            configured_model_available=None,
+            discovered_models=(),
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        return ProviderDiscoveryResult(
+            provider=name,
+            family=provider.family,
+            local=True,
+            reachable=False,
+            status="unreachable",
+            configured_model=provider.model,
+            configured_model_available=None,
+            discovered_models=(),
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    models: list[str] = []
+    if provider.family == "ollama":
+        raw_models = payload.get("models")
+        if isinstance(raw_models, list):
+            for entry in raw_models[:100]:
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    models.append(entry["name"][:128])
+    else:
+        raw_data = payload.get("data")
+        if isinstance(raw_data, list):
+            for entry in raw_data[:100]:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    models.append(entry["id"][:128])
+    discovered = tuple(dict.fromkeys(models))
+    available = provider.model in discovered or (
+        provider.family == "ollama"
+        and ":" not in provider.model
+        and f"{provider.model}:latest" in discovered
+    )
+    return ProviderDiscoveryResult(
+        provider=name,
+        family=provider.family,
+        local=True,
+        reachable=True,
+        status="ok",
+        configured_model=provider.model,
+        configured_model_available=available,
+        discovered_models=discovered,
+        latency_ms=elapsed,
+    )

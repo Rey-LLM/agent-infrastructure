@@ -22,4 +22,15 @@ Set `AGENTOS_TEST_QDRANT_BIN` to an absolute local Qdrant executable path before
 
 Use immutable migration revisions and test upgrading existing data. Keep versioned DTOs in the client, database objects in the server, and credentials out of tests and tracked data. Describe changes and the exact verification evidence in your contribution. Refresh `uv.lock` when dependencies change and review the resolved versions and licenses.
 
-The optional Actions workflow is manual and targets only a self-hosted Windows x64 runner labeled `agentos-foundation`. Provision uv and the PostgreSQL programs on its PATH, and allow the runner to create temporary profiles and bind loopback before dispatching it. Run automatic checks locally with the commands above.
+For UI changes, install the pinned Playwright dependency in `tests/browser` and run the local Chrome end-to-end test:
+
+```console
+npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+npm test --prefix tests/browser
+```
+
+On Windows PowerShell with restricted script execution policy, invoke `npm.cmd` instead of `npm`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, formatting, mypy, UI syntax validation, and the full offline test suite on `ubuntu-latest` and `windows-latest` across Python 3.12 and 3.13, plus a disposable PostgreSQL service lane on `ubuntu-latest`. An optional manual `workflow_dispatch` job also targets a self-hosted Windows x64 runner labeled `agentos-foundation`.
+
+Please follow the [community conduct](CODE_OF_CONDUCT.md) guidelines and report security vulnerabilities privately under [SECURITY.md](SECURITY.md).

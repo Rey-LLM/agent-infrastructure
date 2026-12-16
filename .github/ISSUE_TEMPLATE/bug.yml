@@ -1,0 +1,26 @@
+name: Reproducible bug
+description: Report a failure using a disposable profile and synthetic inputs.
+body:
+  - type: markdown
+    attributes:
+      value: "For possible vulnerabilities follow SECURITY.md privately. Omit tokens, databases and raw traces."
+  - type: input
+    id: environment
+    attributes:
+      label: Commit, OS, Python, storage backend and enabled features
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal steps from an empty profile
+      description: Use generated data. Include the smallest workflow that reproduces the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: effect
+    attributes:
+      label: Expected and observed outcomes
+      description: Include the sanitized error code and whether restarting changes the result.
+    validations:
+      required: true

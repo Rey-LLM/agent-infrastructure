@@ -56,9 +56,45 @@ These are supported wire shapes exercised by local HTTP fixtures and parser test
 | `anthropic` | [Messages](https://platform.claude.com/docs/en/build-with-claude/streaming) | x-api-key, version 2023-06-01 | SSE, [output_config.format](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) |
 | `gemini` | [GenerateContent](https://ai.google.dev/api/generate-content) v1beta | x-goog-api-key | SSE streamGenerateContent, responseJsonSchema |
 | `ollama` | [Local chat](https://docs.ollama.com/api/chat) | Loopback | NDJSON, format object |
-| `compatible` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | Bearer on HTTPS | SSE with usage, response_format |
+| `llama_cpp` | Local `llama-server` Chat Completions | Loopback | SSE with usage, response_format, `/health` + `/v1/models` discovery |
+| `compatible` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | Bearer on HTTPS (or loopback HTTP) | SSE with usage, response_format |
 
-OpenAI, Anthropic and Gemini use fixed official API hosts. For `compatible`, set `endpoint` to an exact HTTPS chat-completions URL on a public DNS host, or an unauthenticated HTTP URL on literal 127.0.0.1 with an explicit port. Local Ollama defaults to port 11434 and path /api/chat. Public endpoints require `secret_env` naming an operator-supplied environment variable prefixed `AGENTOS_KEY_`. Use a unique reference for each endpoint. Never put a credential in the file or URL.
+OpenAI, Anthropic and Gemini use fixed official API hosts. For `compatible`, set `endpoint` to an exact HTTPS chat-completions URL on a public DNS host, or an unauthenticated HTTP URL on literal 127.0.0.1 with an explicit port. Local Ollama defaults to port 11434 and path `/api/chat`; local `llama_cpp` defaults to port 8080 and path `/v1/chat/completions`. Both `ollama` and `llama_cpp` are restricted to literal `127.0.0.1`. Public endpoints require `secret_env` naming an operator-supplied environment variable prefixed `AGENTOS_KEY_`. Use a unique reference for each endpoint. Never put a credential in the file or URL.
+
+## Free & Budget routing modes
+
+Each route supports a `default_mode`, and callers can narrow selection per request with `routing_mode` and optional `max_cost_nanos`:
+
+- **`configured`** (default): evaluates authorized candidates in exact operator order.
+- **`free_only`**: admits **only** candidates with explicit zero pricing (`price.input_nanos == 0` and `price.output_nanos == 0`) that are either loopback local (`local: true`) or explicitly marked `tier: "free"`. **Unknown pricing (`price: null`) is never treated as free** and is rejected with `unpriced_not_free`. Paid candidates are rejected with `paid_denied_in_free_mode`. Local zero-cost models are ranked ahead of free-tier public endpoints.
+- **`local_only`**: admits only literal `127.0.0.1` providers and rejects any non-loopback candidate (`non_local_denied`).
+- **`budget_controlled`**: rejects unpriced candidates (`unpriced_route`), enforces any per-request `max_cost_nanos` ceiling (`request_budget_exceeded`) alongside the workspace SQL budget, and ranks candidates from lowest worst-case estimated request cost to highest.
+- **`quality_first`**: ranks eligible candidates by explicit `quality_tier` (`high` > `standard` > `economy`), then context window, while still honoring classification, capability, rate-limit, and SQL budget checks.
+
+Routing modes never bypass route `classification` (`local` vs `public`) or operator approval in `gateway.json`. Inspect curated local, free-tier, and budget templates via `GET /api/v1/models/presets` (zero embedded credentials; verify each provider's current ToS, rate limits, and data retention policy before enabling public routes).
+
+## Transparent routing explanations, discovery, health & analytics
+
+- **Dry-run explanation**: `POST /api/v1/models/explain` returns a `RoutingExplanation` without contacting any provider or consuming budget, showing the selected candidate, fallback chain, estimated worst-case nanodollar cost, and exact skip reason for every excluded candidate. Live responses also include `ModelResult.routing`.
+- **Rate-limit & availability monitoring**: `GET /api/v1/models/health` reports per-provider circuit state (`healthy`, `degraded`, `rate_limited`, `circuit_open`), consecutive failures, `rate_limit_hits`, active `Retry-After` or configured `rpm_limit` cooldown seconds, and recent 60-second RPM. When an upstream returns HTTP 429 with an integer `Retry-After` header or hits configured `rpm_limit`, the gateway enters cooldown and falls back automatically to the next authorized candidate.
+- **Safe loopback capability discovery**: `POST /api/v1/models/discover` probes only configured literal `127.0.0.1` endpoints (`ollama` `/api/tags`, `llama_cpp` `/health` + `/v1/models`, loopback `compatible` `/v1/models`) to check reachability and loaded model names. Remote public providers return `status: "skipped_remote"` and are never contacted.
+- **Cost & usage analytics**: `GET /api/v1/models/analytics` aggregates workspace-scoped requests, fallback counts, rate-limit events, tokens, exact nanodollars, decimal USD, and average latency grouped by provider/model and route from the SQL `model_attempts` ledger.
+
+## Connecting AgentOS workflows to the Model Gateway
+
+Workflow `fixture_agent` nodes remain 100% offline and deterministic by default (`ChecklistModel`). To opt an agent node into the Free & Budget Model Gateway, set `model_route` (and optional `routing_mode`) on the node:
+
+```json
+{
+  "kind": "fixture_agent",
+  "id": "gw-reviewer",
+  "required_terms": ["migration", "rollback"],
+  "model_route": "free-review",
+  "routing_mode": "free_only"
+}
+```
+
+When the server runs with `--enable-gateway`, the worker frames the step's notes/memory as untrusted data, calls `ModelGateway.generate()` with a strict structured-output boolean schema, enforces workspace budgets and automatic fallback, and records a sanitized `gateway:<route>` trace span. Without `--enable-gateway`, such steps fail closed with `gateway_unavailable`. Offline replay marks gateway-backed steps as `incomplete` (`uncaptured_model_output`) without making outbound provider calls.
 
 The operator must authorize a public route with `"classification": "public"` and the caller must specify the same classification. A local route can only include local endpoints. The server forwards the request content, schemas, and supplied tool interactions to an authorized provider. Check the selected provider's retention settings before enabling it. AgentOS does not retain raw request and response bodies in its usage ledger.
 

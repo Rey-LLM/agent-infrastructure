@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "max_model_calls": 2,
+  "max_tool_calls": 0,
+  "output": "gateway-agent",
+  "nodes": [
+    {
+      "kind": "fixture_agent",
+      "id": "gateway-agent",
+      "required_terms": [
+        "migration",
+        "compatibility"
+      ],
+      "model_route": "free-review",
+      "routing_mode": "free_only"
+    }
+  ]
+}

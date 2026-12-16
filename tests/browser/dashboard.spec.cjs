@@ -1,6 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const { execFileSync, spawn } = require("node:child_process");
 const { once } = require("node:events");
+const http = require("node:http");
 const { createInterface } = require("node:readline");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -130,6 +131,10 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await expect(page.locator("#artifacts-list button")).toHaveCount(1);
     await tab("runs");
     await expect(byId("selected-run-title")).toContainText("failed");
+    await page.locator('[data-subtab="diagnosis"]').click();
+    await expect(byId("run-subpanel")).toContainText("approval_denied");
+    await expect(byId("run-subpanel")).toContainText("Fork Safe Checkpoint");
+    await capture("diagnosis");
     await tab("overview");
     await expect(byId("overview-runs-count")).toHaveText("4");
     await expect(byId("outcomes")).toContainText("failed");
@@ -138,7 +143,7 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await expect(byId("selected-run-title")).toContainText("failed");
 
     await tab("editor");
-    for (const template of ["conditional_branch", "memory_review"]) {
+    for (const template of ["conditional_branch", "multi_agent_triage", "memory_review"]) {
       await byId("wf-template").selectOption(template);
       await byId("load-template-btn").click();
       await byId("validate-wf-btn").click();
@@ -163,6 +168,134 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await expect(byId("token-input")).toHaveValue("");
     expect(errors).toEqual([]);
   } finally {
+    if (app && app.exitCode == null && app.pid) {
+      const closed = once(app, "close");
+      app.kill();
+      await closed;
+    }
+    fs.rmSync(dir, { recursive: true, maxRetries: 30, retryDelay: 100 });
+  }
+});
+
+test("free and budget model gateway studio, discovery, explain and token preflight", async ({ page }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentos-browser-gw-"));
+  const profile = path.join(dir, "profile");
+  const args = ["--data-dir", profile];
+  let app;
+  const mockBackend = http.createServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"status":"ok"}');
+    } else if (req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: "qwen2.5-local-gguf" }] }));
+    } else if (req.url === "/api/tags") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ models: [{ name: "llama3.2:latest" }] }));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise(resolve => mockBackend.listen(0, "127.0.0.1", resolve));
+  const bport = mockBackend.address().port;
+  try {
+    execFileSync(cli, ["init", ...args], { windowsHide: true });
+    fs.writeFileSync(path.join(profile, "gateway.json"), JSON.stringify({
+      providers: {
+        ollama_local: {
+          family: "ollama",
+          model: "llama3.2",
+          endpoint: `http://127.0.0.1:${bport}/api/chat`,
+          context_tokens: 8192,
+          tier: "local",
+          quality_tier: "standard",
+          structured: true,
+          price: { version: "local-zero", input_nanos: 0, output_nanos: 0 },
+        },
+        llama_cpp_local: {
+          family: "llama_cpp",
+          model: "qwen2.5-local-gguf",
+          endpoint: `http://127.0.0.1:${bport}/v1/chat/completions`,
+          context_tokens: 8192,
+          tier: "local",
+          quality_tier: "high",
+          structured: true,
+          price: { version: "local-zero", input_nanos: 0, output_nanos: 0 },
+        },
+        unpriced_test: {
+          family: "compatible",
+          model: "unpriced-local",
+          endpoint: `http://127.0.0.1:${bport}/v1/chat/completions`,
+          context_tokens: 4096,
+          tier: "local",
+          price: null,
+        },
+        paid_cloud: {
+          family: "openai",
+          model: "gpt-4.1",
+          secret_env: "AGENTOS_KEY_PAID_NEVER_USED",
+          context_tokens: 32768,
+          tier: "premium",
+          quality_tier: "high",
+          price: { version: "paid", input_nanos: 5000, output_nanos: 15000 },
+        },
+      },
+      routes: {
+        "free-review": {
+          classification: "public",
+          default_mode: "free_only",
+          candidates: ["unpriced_test", "paid_cloud", "ollama_local", "llama_cpp_local"],
+        },
+      },
+      max_calls: 50,
+      max_tokens: 200000,
+      max_cost_nanos: 0,
+    }));
+
+    app = spawn(cli, ["serve", ...args, "--enable-ui", "--enable-gateway", "--port", "0"], { windowsHide: true });
+    const base = "http://127.0.0.1:" + await startingPort(app);
+    await expect.poll(async () => {
+      try { return (await fetch(base + "/health/ready")).ok; } catch { return false; }
+    }).toBe(true);
+
+    const errors = [];
+    page.on("pageerror", err => errors.push(err.name));
+    page.on("request", req => {
+      const url = new URL(req.url());
+      if (url.origin !== base) errors.push("External request");
+    });
+
+    const byId = id => page.locator("#" + id);
+    await page.goto(base + "/ui");
+    const token = fs.readFileSync(path.join(profile, "local.token"), "utf8").trim();
+    await byId("token-input").fill(token);
+    await byId("connect-btn").click();
+    await expect(byId("quick-offline-demo")).toBeVisible();
+
+    await page.locator('[data-tab="gateway"]').click();
+    await expect(byId("gateway-state-banner")).toContainText("Model Gateway active");
+    await expect(byId("gw-presets-list")).toContainText("llama.cpp Server");
+
+    await byId("gw-explain-mode").selectOption("free_only");
+    await byId("gw-explain-btn").click();
+    await expect(byId("gw-explain-result")).toContainText("unpriced_not_free");
+    await expect(byId("gw-explain-result")).toContainText("paid_denied_in_free_mode");
+    await expect(byId("gw-explain-result")).toContainText("llama_cpp_local");
+
+    await byId("discover-models-btn").click();
+    await expect(byId("gw-discover-list")).toContainText("qwen2.5-local-gguf");
+    await expect(byId("gw-discover-list")).toContainText("skipped_remote");
+
+    await byId("gw-est-prompt").fill(JSON.stringify({ check: "release", items: ["migration", "rollback"] }, null, 4));
+    await byId("gw-estimate-btn").click();
+    await expect(byId("gw-estimate-out")).toContainText("potential_savings_bytes");
+
+    await expect(page.locator(".toast")).toHaveCount(0);
+    await page.screenshot({ path: path.join(output, "gateway.png") });
+    expect(errors).toEqual([]);
+  } finally {
+    mockBackend.close();
     if (app && app.exitCode == null && app.pid) {
       const closed = once(app, "close");
       app.kill();

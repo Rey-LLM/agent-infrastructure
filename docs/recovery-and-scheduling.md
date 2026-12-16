@@ -11,7 +11,18 @@ Every non-retry step completion records an immutable snapshot of all step states
 
 ## Deterministic offline replay
 
-`POST /api/v1/runs/{run_id}/replay` re-evaluates a run's pinned workflow revision offline without invoking any external tool handlers, MCP servers, plugins, or artifact writes. It reports `deterministic`, `steps_replayed`, `side_effects_suppressed`, and per-node finding diffs. The `comparison` value is `match`, `different` or `incomplete`. Check the per-node reason before treating a difference as a regression. Memory snapshots and third-party tool outputs are deliberately omitted from checkpoints. Those nodes and dependents are unavailable for independent replay, even when the original findings look plausible. An active run returns 409. Replay of a recorded approval reads the decision without authorizing new actions.
+`POST /api/v1/runs/{run_id}/replay` re-evaluates a run's pinned workflow revision offline without invoking any external tool handlers, model gateway providers, MCP servers, plugins, or artifact writes. It reports `deterministic`, `steps_replayed`, `side_effects_suppressed`, and per-node finding diffs. The `comparison` value is `match`, `different` or `incomplete`. Check the per-node reason before treating a difference as a regression. Memory snapshots, model gateway outputs (`uncaptured_model_output`), and third-party tool outputs are deliberately omitted from checkpoints. Those nodes and dependents are unavailable for independent replay, even when the original findings look plausible. An active run returns 409. Replay of a recorded approval reads the decision without authorizing new actions.
+
+## Execution flight recorder & failure diagnosis
+
+- `GET /api/v1/runs/{run_id}/diagnosis` performs a read-only, workspace-scoped root-cause analysis from committed SQL records (`runs`, `node_jobs`, `node_attempts`, `tool_operations`, `approvals`, `run_checkpoints`). It identifies the first failing node, error category, retry count, pending approvals, actionable remediation steps, and the latest safe pre-failure checkpoint ID (`recommended_fork_checkpoint_id`) to fork from.
+- `GET /api/v1/runs/{run_id}/flight-recorder` assembles a portable, SHA-256 content-hashed JSON flight recorder bundle containing the run, workflow spec, diagnosis, steps, events, tool receipts, checkpoints, and re-sanitized approval records and trace spans. Recognizable credentials are redacted before export and private memory contents are excluded.
+
+## Reusable templates & portable workflow bundles
+
+- `GET /api/v1/templates` lists curated offline, approval-gated, multi-agent incident triage, and Free & Budget Model Gateway workflow templates.
+- `GET /api/v1/workflows/{workflow_id}/revisions/{revision}/export` produces a self-contained, SHA-256 verified `PortableWorkflowBundle` declaring required tools, model routes, and approval gates.
+- `POST /api/v1/workflows/import` verifies the bundle digest (`422 bundle_digest_mismatch` on tampering), checks for secrets, compiles the workflow DAG, and publishes the immutable revision idempotently.
 
 ## Recurring workflow schedules
 

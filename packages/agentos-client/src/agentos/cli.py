@@ -15,9 +15,11 @@ from pydantic import BaseModel, ValidationError
 
 from agentos.client import AgentOSClient, AgentOSError
 from agentos.memory import MemoryQuery, MemoryWrite, StatePatch
+from agentos.models import ModelRequest, TokenEstimateRequest
 from agentos.observability import EvalSuiteRequest
 from agentos.recovery import ScheduleCreate
 from agentos.security import SandboxCheckRequest
+from agentos.workflows import PortableWorkflowBundle
 
 FAILURE = 5
 LOCAL_COMMANDS = {"init", "doctor", "db", "serve", "demo", "mcp-serve"}
@@ -120,6 +122,17 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     _add_conn_args(wf_get)
     wf_get.add_argument("workflow_id")
     wf_get.add_argument("revision")
+    wf_exp = wf_sub.add_parser("export")
+    _add_conn_args(wf_exp)
+    wf_exp.add_argument("workflow_id")
+    wf_exp.add_argument("revision")
+    wf_imp = wf_sub.add_parser("import")
+    _add_conn_args(wf_imp)
+    wf_imp.add_argument("file", type=Path)
+
+    tpl = sub.add_parser("templates", help="List curated reusable workflow templates")
+    tpl_sub = tpl.add_subparsers(dest="action", required=True)
+    _add_conn_args(tpl_sub.add_parser("list"))
 
     runs = sub.add_parser("runs", help="List, submit, inspect, cancel, and replay workflow runs")
     runs_sub = runs.add_subparsers(dest="action", required=True)
@@ -132,7 +145,17 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     r_sub.add_argument("revision")
     r_sub.add_argument("--idempotency-key")
     r_sub.add_argument("--wait", action="store_true")
-    for name in ("get", "events", "steps", "tools", "cancel", "checkpoints", "replay"):
+    for name in (
+        "get",
+        "events",
+        "steps",
+        "tools",
+        "cancel",
+        "checkpoints",
+        "replay",
+        "diagnose",
+        "flight-recorder",
+    ):
         p = runs_sub.add_parser(name)
         _add_conn_args(p)
         p.add_argument("run_id")
@@ -261,13 +284,35 @@ def _build_remote_parser() -> argparse.ArgumentParser:
     sb_chk.add_argument("--timeout", type=int, default=5)
     sb_chk.add_argument("--network", action="store_true")
 
-    mod = sub.add_parser("models", help="Inspect Model Gateway routes, budget, and usage")
+    mod = sub.add_parser(
+        "models", help="Inspect Model Gateway routes, routing, discovery, health, and analytics"
+    )
     mod_sub = mod.add_subparsers(dest="action", required=True)
     _add_conn_args(mod_sub.add_parser("routes"))
     _add_conn_args(mod_sub.add_parser("budget"))
+    _add_conn_args(mod_sub.add_parser("health"))
+    _add_conn_args(mod_sub.add_parser("discover"))
+    _add_conn_args(mod_sub.add_parser("analytics"))
+    _add_conn_args(mod_sub.add_parser("presets"))
     mod_u = mod_sub.add_parser("usage")
     _add_conn_args(mod_u)
     mod_u.add_argument("request_id")
+    mod_ex = mod_sub.add_parser("explain")
+    _add_conn_args(mod_ex)
+    mod_ex.add_argument("route")
+    mod_ex.add_argument("--prompt", default="Explain routing policy selection.")
+    mod_ex.add_argument("--classification", choices=("local", "public"), default="local")
+    mod_ex.add_argument(
+        "--mode",
+        choices=("configured", "free_only", "local_only", "budget_controlled", "quality_first"),
+    )
+    mod_ex.add_argument("--max-output-tokens", type=int, default=256)
+    mod_ex.add_argument("--max-cost-nanos", type=int)
+    mod_est = mod_sub.add_parser("estimate")
+    _add_conn_args(mod_est)
+    mod_est.add_argument("--prompt", required=True)
+    mod_est.add_argument("--max-output-tokens", type=int, default=256)
+    mod_est.add_argument("--route")
 
     return parser
 
@@ -287,8 +332,15 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
             is_yaml = args.yaml or args.file.suffix.lower() in {".yaml", ".yml"}
             fn = client.validate_workflow if action == "validate" else client.publish_workflow
             _dump(fn(args.workflow_id, raw, yaml=is_yaml))
+        elif action == "export":
+            _dump(client.export_workflow(args.workflow_id, args.revision))
+        elif action == "import":
+            bundle = PortableWorkflowBundle.model_validate_json(args.file.read_bytes())
+            _dump(client.import_workflow(bundle))
         else:
             _dump(client.get_workflow(args.workflow_id, args.revision))
+    elif group == "templates":
+        _dump(client.list_templates())
     elif group == "runs":
         if action == "list":
             _dump(client.list_runs(limit=args.limit))
@@ -313,6 +365,10 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
             _dump(client.list_checkpoints(args.run_id))
         elif action == "replay":
             _dump(client.replay_run(args.run_id))
+        elif action == "diagnose":
+            _dump(client.diagnose_run(args.run_id))
+        elif action == "flight-recorder":
+            _dump(client.export_flight_recorder(args.run_id))
         elif action == "fork":
             _dump(client.fork_checkpoint(args.checkpoint_id, idempotency_key=args.idempotency_key))
     elif group == "tools":
@@ -439,8 +495,39 @@ def _dispatch_remote(args: argparse.Namespace) -> int:
             _dump(client.model_routes())
         elif action == "budget":
             _dump(client.model_budget())
+        elif action == "health":
+            _dump(client.model_health())
+        elif action == "discover":
+            _dump(client.model_discover())
+        elif action == "analytics":
+            _dump(client.model_analytics())
+        elif action == "presets":
+            _dump(client.model_presets())
         elif action == "usage":
             _dump(client.model_usage(args.request_id))
+        elif action == "explain":
+            _dump(
+                client.model_explain(
+                    ModelRequest(
+                        route=args.route,
+                        classification=args.classification,
+                        prompt=args.prompt,
+                        max_output_tokens=args.max_output_tokens,
+                        routing_mode=args.mode,
+                        max_cost_nanos=args.max_cost_nanos,
+                    )
+                )
+            )
+        elif action == "estimate":
+            _dump(
+                client.estimate_tokens(
+                    TokenEstimateRequest(
+                        prompt=args.prompt,
+                        max_output_tokens=args.max_output_tokens,
+                        route=args.route,
+                    )
+                )
+            )
     return 0
 
 

@@ -1,15 +1,80 @@
-name: Local foundation
+name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  foundation:
+  offline:
+    name: Offline checks (${{ matrix.os }} / Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12.16", "3.13.18"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install uv
+        shell: bash
+        run: python3 -m pip install --disable-pip-version-check --quiet uv || python -m pip install --disable-pip-version-check --quiet uv
+      - name: Install Python and sync workspace
+        shell: bash
+        run: |
+          uv python install "$UV_PYTHON"
+          uv sync --locked --all-packages --group dev
+      - name: Lint, format, typecheck, and UI syntax
+        shell: bash
+        run: |
+          uv run --locked --all-packages ruff check .
+          uv run --locked --all-packages ruff format --check .
+          uv run --locked --all-packages mypy packages
+          node --check packages/agentos-server/src/agentos_server/ui/app.js
+          git diff --check
+      - name: Offline test suite
+        shell: bash
+        run: |
+          uv run --locked --all-packages pytest -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"
+
+  postgres:
+    name: Disposable PostgreSQL service lane (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12.16"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install uv and PostgreSQL client/server binaries
+        shell: bash
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet uv
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql
+          uv python install "$UV_PYTHON"
+          uv sync --locked --all-packages --group dev
+      - name: Run PostgreSQL service lane
+        shell: bash
+        run: |
+          PG_BIN="$(find /usr/lib/postgresql -maxdepth 2 -type d -name bin | sort -V | tail -n 1)"
+          uv run --locked --all-packages python scripts/test_postgres.py --bin "$PG_BIN"
+
+  self-hosted-windows:
+    name: Self-hosted Windows foundation lane
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, windows, x64, agentos-foundation]
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.12.16", "3.13.18"]
@@ -27,5 +92,5 @@ jobs:
       - run: uv run --locked --all-packages ruff check .
       - run: uv run --locked --all-packages ruff format --check .
       - run: uv run --locked --all-packages mypy packages
-      - run: uv run --locked --all-packages pytest -m "(foundation or orchestration or providers or memory_state or mcp_tools) and not requires_services and not requires_live_provider"
+      - run: uv run --locked --all-packages pytest -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"
       - run: uv run --locked --all-packages python scripts/test_postgres.py

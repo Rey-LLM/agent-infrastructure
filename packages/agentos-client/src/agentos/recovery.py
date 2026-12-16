@@ -5,8 +5,11 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from agentos.models import StrictInput
-from agentos.runs import Finding, FixtureResult
-from agentos.workflows import ResourceId, RevisionId
+from agentos.observability import SpanView
+from agentos.runs import Finding, FixtureResult, RunEvent, RunView, StepView
+from agentos.security import ApprovalRequestView
+from agentos.tools import ToolOperation
+from agentos.workflows import ResourceId, RevisionId, WorkflowSpec
 
 ScheduleStatus = Literal["active", "paused", "completed", "cancelled"]
 CronExpr = Annotated[str, Field(min_length=9, max_length=64, pattern=r"^[0-9*/,\- ]+$")]
@@ -77,3 +80,51 @@ class ScheduleView(StrictInput):
     next_run_at: int
     last_run_id: str | None
     created_at: int
+
+
+class NodeDiagnostic(StrictInput):
+    node_id: ResourceId
+    kind: str
+    status: str
+    attempts: int
+    duration_ms: int
+    error_code: str | None = None
+    tool_state: str | None = None
+    has_checkpoint: bool = False
+
+
+class RunDiagnosis(StrictInput):
+    run_id: str
+    workflow_id: ResourceId
+    revision: RevisionId
+    status: str
+    outcome: Literal["healthy", "failed", "waiting_approval", "cancelled", "active"]
+    root_cause_category: str
+    first_failing_node: ResourceId | None = None
+    first_error_code: str | None = None
+    total_duration_ms: int
+    total_attempts: int
+    retried_steps: int
+    total_model_calls: int
+    total_tool_calls: int
+    pending_approvals: tuple[str, ...] = ()
+    recommended_fork_checkpoint_id: str | None = None
+    summary: str
+    remediations: tuple[str, ...] = ()
+    node_timeline: tuple[NodeDiagnostic, ...] = ()
+
+
+class FlightRecorderBundle(StrictInput):
+    bundle_version: Literal[1] = 1
+    exported_at: int
+    workspace_id: ResourceId
+    sha256: RevisionId
+    run: RunView
+    workflow_spec: WorkflowSpec
+    diagnosis: RunDiagnosis
+    steps: tuple[StepView, ...] = ()
+    events: tuple[RunEvent, ...] = ()
+    tools: tuple[ToolOperation, ...] = ()
+    approvals: tuple[ApprovalRequestView, ...] = ()
+    checkpoints: tuple[CheckpointView, ...] = ()
+    traces: tuple[SpanView, ...] = ()

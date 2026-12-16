@@ -1,46 +1,137 @@
-"""Bounded model routing with durable, workspace-scoped accounting."""
+"""Bounded Free & Budget model routing with transparent explanations and SQL accounting."""
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
-from agentos.models import ModelEvent, ModelRequest, ModelResult
+from agentos.models import (
+    CandidateDecision,
+    ModelEvent,
+    ModelRequest,
+    ModelResult,
+    ProviderDiscoveryResult,
+    ProviderHealthView,
+    RoutingExplanation,
+)
+from agentos.workflows import RoutingMode
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agentos_server.providers.config import GatewayConfig, Provider, ProviderError
 from agentos_server.providers.ledger import reserve, settle
 from agentos_server.providers.requests import build_request
 from agentos_server.providers.responses import Decoder
-from agentos_server.providers.transport import dispatch
+from agentos_server.providers.transport import discover_local_provider, dispatch
 
 Transport = Callable[[Provider, dict[str, Any], bool, float], AsyncGenerator[dict[str, Any], None]]
+
+QUALITY_RANK = {"economy": 1, "standard": 2, "high": 3}
 
 
 @dataclass
 class Breaker:
     failures: int = 0
-    reopen_at: float = 0
+    reopen_at: float = 0.0
     probing: bool = False
+    rate_limited_until: float = 0.0
+    rate_limit_hits: int = 0
+    last_error_code: str | None = None
+    recent_calls: list[float] = field(default_factory=list)
 
-    def allow(self, now: float) -> bool:
+    def _prune(self, now: float) -> None:
+        cutoff = now - 60.0
+        if self.recent_calls:
+            self.recent_calls = [ts for ts in self.recent_calls if ts > cutoff]
+
+    def recent_rpm(self, now: float) -> int:
+        self._prune(now)
+        return len(self.recent_calls)
+
+    def check_state(
+        self, now: float, *, rpm_limit: int | None = None
+    ) -> tuple[str | None, int | None]:
+        self._prune(now)
+        if self.rate_limited_until > now:
+            return "rate_limit_cooldown", max(1, math.ceil(self.rate_limited_until - now))
+        if rpm_limit is not None and len(self.recent_calls) >= rpm_limit:
+            oldest = self.recent_calls[0]
+            wait = max(1, math.ceil(60.0 - (now - oldest)))
+            return "rate_limit_cooldown", wait
         if self.reopen_at > now or self.probing:
+            wait = max(1, math.ceil(self.reopen_at - now)) if self.reopen_at > now else 1
+            return "circuit_open", wait
+        return None, None
+
+    def allow(self, now: float, *, rpm_limit: int | None = None) -> bool:
+        blocked, _ = self.check_state(now, rpm_limit=rpm_limit)
+        if blocked is not None:
             return False
         self.probing = self.failures >= 3
         return True
 
+    def record_attempt(self, now: float) -> None:
+        self._prune(now)
+        self.recent_calls.append(now)
+
     def record(self, error: ProviderError | None) -> None:
         self.probing = False
-        if error and error.retryable:
+        if error is None:
+            self.failures = 0
+            self.reopen_at = 0.0
+            self.last_error_code = None
+            return
+        self.last_error_code = error.code
+        now = time.monotonic()
+        if error.code == "rate_limited":
+            self.rate_limit_hits += 1
+        if error.retry_after_seconds is not None:
+            self.rate_limited_until = max(self.rate_limited_until, now + error.retry_after_seconds)
+        if error.retryable:
             self.failures += 1
             if self.failures >= 3:
-                self.reopen_at = time.monotonic() + 30
+                self.reopen_at = now + 30.0
         else:
             self.failures = 0
-            self.reopen_at = 0
+            self.reopen_at = 0.0
+
+    def health_view(self, name: str, provider: Provider, now: float) -> ProviderHealthView:
+        blocked, cooldown = self.check_state(now, rpm_limit=provider.rpm_limit)
+        status: Literal["healthy", "degraded", "rate_limited", "circuit_open"] = "healthy"
+        if blocked == "rate_limit_cooldown":
+            status = "rate_limited"
+        elif blocked == "circuit_open":
+            status = "circuit_open"
+        elif self.failures > 0:
+            status = "degraded"
+        return ProviderHealthView(
+            provider=name,
+            family=provider.family,
+            model=provider.model,
+            local=provider.local,
+            tier=provider.effective_tier,
+            is_free=provider.is_free,
+            status=status,
+            consecutive_failures=self.failures,
+            rate_limit_hits=self.rate_limit_hits,
+            cooldown_remaining_seconds=cooldown or 0,
+            recent_rpm=self.recent_rpm(now),
+            rpm_limit=provider.rpm_limit,
+            last_error_code=self.last_error_code,
+        )
+
+
+@dataclass
+class _PlannedCandidate:
+    index: int
+    name: str
+    provider: Provider
+    body: dict[str, Any]
+    estimated_input: int
+    estimated_cost_nanos: int | None
 
 
 class ModelGateway:
@@ -52,6 +143,227 @@ class ModelGateway:
         self.transport = transport
         self.breakers = {name: Breaker() for name in config.providers}
         self.slots = asyncio.Semaphore(8)
+
+    def health_snapshot(self) -> list[ProviderHealthView]:
+        now = time.monotonic()
+        return [
+            self.breakers[name].health_view(name, provider, now)
+            for name, provider in sorted(self.config.providers.items())
+        ]
+
+    async def discover_providers(self) -> list[ProviderDiscoveryResult]:
+        tasks = [
+            discover_local_provider(name, provider)
+            for name, provider in sorted(self.config.providers.items())
+        ]
+        return list(await asyncio.gather(*tasks))
+
+    def _plan_candidates(
+        self, request: ModelRequest, *, streaming: bool = False
+    ) -> tuple[RoutingMode, list[_PlannedCandidate], list[CandidateDecision], ProviderError]:
+        route = self.config.routes.get(request.route)
+        if route is None or request.classification != route.classification:
+            raise ProviderError("route_denied")
+
+        effective_mode: RoutingMode = request.routing_mode or route.default_mode
+        now = time.monotonic()
+        eligible: list[_PlannedCandidate] = []
+        skipped: list[CandidateDecision] = []
+        last_error = ProviderError("unsupported_capability")
+
+        for idx, name in enumerate(route.candidates):
+            provider = self.config.providers[name]
+
+            def _skip(
+                reason: str,
+                *,
+                estimated_input: int | None = None,
+                estimated_cost: int | None = None,
+                cooldown: int | None = None,
+                prov: Provider = provider,
+                alias: str = name,
+            ) -> None:
+                skipped.append(
+                    CandidateDecision(
+                        provider=alias,
+                        model=prov.model,
+                        family=prov.family,
+                        local=prov.local,
+                        tier=prov.effective_tier,
+                        quality_tier=prov.quality_tier,
+                        is_free=prov.is_free,
+                        status="skipped",
+                        reason=reason,
+                        estimated_cost_nanos=estimated_cost,
+                        estimated_input_tokens=estimated_input,
+                        cooldown_remaining_seconds=cooldown,
+                    )
+                )
+
+            if request.continuation and request.continuation.provider != name:
+                _skip("continuation_pinned")
+                continue
+            if request.classification == "local" and not provider.local:
+                raise ProviderError("egress_denied")
+            if effective_mode == "local_only" and not provider.local:
+                _skip("non_local_denied")
+                last_error = ProviderError("non_local_denied")
+                continue
+            if effective_mode == "free_only":
+                if provider.price is None:
+                    _skip("unpriced_not_free")
+                    last_error = ProviderError("unpriced_not_free")
+                    continue
+                if not provider.is_free:
+                    _skip("paid_denied_in_free_mode")
+                    last_error = ProviderError("paid_denied_in_free_mode")
+                    continue
+            if (
+                (streaming and not provider.streaming)
+                or (request.tools and not provider.tools)
+                or (request.output and not provider.structured)
+            ):
+                _skip("capability_mismatch")
+                continue
+            body = build_request(provider, request, streaming)
+            estimated = len(json.dumps(body, ensure_ascii=False).encode("utf-8")) + 64
+            if estimated + request.max_output_tokens > provider.context_tokens:
+                _skip("context_limit", estimated_input=estimated)
+                last_error = ProviderError("context_limit")
+                continue
+            estimated_cost = (
+                provider.price.cost(estimated, request.max_output_tokens)
+                if provider.price is not None
+                else None
+            )
+            if effective_mode == "budget_controlled" and provider.price is None:
+                _skip("unpriced_route", estimated_input=estimated)
+                last_error = ProviderError("unpriced_route")
+                continue
+            if request.max_cost_nanos is not None:
+                if estimated_cost is None:
+                    _skip("unpriced_route", estimated_input=estimated)
+                    last_error = ProviderError("unpriced_route")
+                    continue
+                if estimated_cost > request.max_cost_nanos:
+                    _skip(
+                        "request_budget_exceeded",
+                        estimated_input=estimated,
+                        estimated_cost=estimated_cost,
+                    )
+                    last_error = ProviderError("budget_exhausted")
+                    continue
+            blocked, cooldown = self.breakers[name].check_state(now, rpm_limit=provider.rpm_limit)
+            if blocked is not None:
+                _skip(
+                    blocked,
+                    estimated_input=estimated,
+                    estimated_cost=estimated_cost,
+                    cooldown=cooldown,
+                )
+                last_error = ProviderError(
+                    "rate_limited" if blocked == "rate_limit_cooldown" else "circuit_open"
+                )
+                continue
+
+            eligible.append(
+                _PlannedCandidate(
+                    index=idx,
+                    name=name,
+                    provider=provider,
+                    body=body,
+                    estimated_input=estimated,
+                    estimated_cost_nanos=estimated_cost,
+                )
+            )
+
+        if effective_mode == "free_only":
+            eligible.sort(
+                key=lambda c: (
+                    0 if c.provider.local else 1,
+                    -QUALITY_RANK[c.provider.quality_tier],
+                    c.index,
+                )
+            )
+        elif effective_mode == "local_only":
+            eligible.sort(
+                key=lambda c: (
+                    -QUALITY_RANK[c.provider.quality_tier],
+                    -c.provider.context_tokens,
+                    c.index,
+                )
+            )
+        elif effective_mode == "budget_controlled":
+            eligible.sort(
+                key=lambda c: (
+                    c.estimated_cost_nanos if c.estimated_cost_nanos is not None else 10**18,
+                    0 if c.provider.local else 1,
+                    -QUALITY_RANK[c.provider.quality_tier],
+                    c.index,
+                )
+            )
+        elif effective_mode == "quality_first":
+            eligible.sort(
+                key=lambda c: (
+                    -QUALITY_RANK[c.provider.quality_tier],
+                    -c.provider.context_tokens,
+                    c.estimated_cost_nanos if c.estimated_cost_nanos is not None else 10**18,
+                    c.index,
+                )
+            )
+
+        return effective_mode, eligible, skipped, last_error
+
+    def explain(self, request: ModelRequest, *, streaming: bool = False) -> RoutingExplanation:
+        """Dry-run routing explanation with zero provider calls and zero budget consumption."""
+        effective_mode, eligible, skipped, last_error = self._plan_candidates(
+            request, streaming=streaming
+        )
+        decisions: list[CandidateDecision] = []
+        for pos, cand in enumerate(eligible):
+            decisions.append(
+                CandidateDecision(
+                    provider=cand.name,
+                    model=cand.provider.model,
+                    family=cand.provider.family,
+                    local=cand.provider.local,
+                    tier=cand.provider.effective_tier,
+                    quality_tier=cand.provider.quality_tier,
+                    is_free=cand.provider.is_free,
+                    status="selected" if pos == 0 else "fallback_eligible",
+                    reason="selected" if pos == 0 else "fallback_ready",
+                    estimated_cost_nanos=cand.estimated_cost_nanos,
+                    estimated_input_tokens=cand.estimated_input,
+                )
+            )
+        decisions.extend(skipped)
+        selected = eligible[0] if eligible else None
+        if selected is not None:
+            cost_note = (
+                f"est_cost_nanos={selected.estimated_cost_nanos}"
+                if selected.estimated_cost_nanos is not None
+                else "unpriced"
+            )
+            summary = (
+                f"Mode '{effective_mode}' selected '{selected.name}' ({selected.provider.model}, "
+                f"tier={selected.provider.effective_tier}, {cost_note}) with "
+                f"{len(eligible) - 1} fallback(s) and {len(skipped)} skipped candidate(s)."
+            )
+        else:
+            summary = (
+                f"Mode '{effective_mode}' found no eligible candidate for route "
+                f"'{request.route}' ({last_error.code})."
+            )
+        return RoutingExplanation(
+            route=request.route,
+            effective_mode=effective_mode,
+            classification=request.classification,
+            selected_provider=selected.name if selected else None,
+            selected_model=selected.provider.model if selected else None,
+            estimated_cost_nanos=selected.estimated_cost_nanos if selected else None,
+            summary=summary,
+            decisions=tuple(decisions),
+        )
 
     async def generate(self, scope: str, request: ModelRequest, request_id: str) -> ModelResult:
         async with aclosing(self.stream(scope, request, request_id, streaming=False)) as events:
@@ -69,38 +381,54 @@ class ModelGateway:
         if self.slots.locked():
             raise ProviderError("gateway_busy")
         deadline = time.monotonic() + route.timeout_seconds
-        last = ProviderError("unsupported_capability")
         async with self.slots:
-            for name in route.candidates:
-                if request.continuation and request.continuation.provider != name:
-                    continue
-                provider = self.config.providers[name]
-                if request.classification == "local" and not provider.local:
-                    raise ProviderError("egress_denied")
-                if (
-                    (streaming and not provider.streaming)
-                    or (request.tools and not provider.tools)
-                    or (request.output and not provider.structured)
-                ):
-                    continue
-                body = build_request(provider, request, streaming)
-                estimated = len(json.dumps(body, ensure_ascii=False).encode("utf-8")) + 64
-                if estimated + request.max_output_tokens > provider.context_tokens:
-                    last = ProviderError("context_limit")
-                    continue
+            effective_mode, eligible, skipped, last = self._plan_candidates(
+                request, streaming=streaming
+            )
+            attempted_decisions: list[CandidateDecision] = []
+            for pos, cand in enumerate(eligible):
+                name = cand.name
+                provider = cand.provider
                 if time.monotonic() >= deadline:
                     raise ProviderError("route_timeout")
                 breaker = self.breakers[name]
-                if not breaker.allow(time.monotonic()):
-                    last = ProviderError("circuit_open")
+                now = time.monotonic()
+                if not breaker.allow(now, rpm_limit=provider.rpm_limit):
+                    blocked, cooldown = breaker.check_state(now, rpm_limit=provider.rpm_limit)
+                    attempted_decisions.append(
+                        CandidateDecision(
+                            provider=name,
+                            model=provider.model,
+                            family=provider.family,
+                            local=provider.local,
+                            tier=provider.effective_tier,
+                            quality_tier=provider.quality_tier,
+                            is_free=provider.is_free,
+                            status="skipped",
+                            reason=blocked or "circuit_open",
+                            estimated_cost_nanos=cand.estimated_cost_nanos,
+                            estimated_input_tokens=cand.estimated_input,
+                            cooldown_remaining_seconds=cooldown,
+                        )
+                    )
+                    last = ProviderError(
+                        "rate_limited" if blocked == "rate_limit_cooldown" else "circuit_open"
+                    )
                     continue
                 try:
                     attempt = await reserve(
-                        self.engine, scope, self.config, request, request_id, name, estimated
+                        self.engine,
+                        scope,
+                        self.config,
+                        request,
+                        request_id,
+                        name,
+                        cand.estimated_input,
                     )
                 except BaseException:
                     breaker.probing = False
                     raise
+                breaker.record_attempt(now)
                 decoder = Decoder(provider.family, streaming)
                 start = time.monotonic()
                 error: ProviderError | None = ProviderError("interrupted_response")
@@ -109,7 +437,7 @@ class ModelGateway:
                     remaining = deadline - start
                     if remaining <= 0:
                         raise ProviderError("route_timeout", rejected=True)
-                    source = self.transport(provider, body, streaming, remaining)
+                    source = self.transport(provider, cand.body, streaming, remaining)
                     async with aclosing(source) as frames:
                         async for frame in frames:
                             delta = decoder.consume(frame)
@@ -150,6 +478,21 @@ class ModelGateway:
                         error,
                     )
                 if error:
+                    attempted_decisions.append(
+                        CandidateDecision(
+                            provider=name,
+                            model=provider.model,
+                            family=provider.family,
+                            local=provider.local,
+                            tier=provider.effective_tier,
+                            quality_tier=provider.quality_tier,
+                            is_free=provider.is_free,
+                            status="attempted_failed",
+                            reason=error.code,
+                            estimated_cost_nanos=cand.estimated_cost_nanos,
+                            estimated_input_tokens=cand.estimated_input,
+                        )
+                    )
                     if (
                         visible
                         or decoder.proposals
@@ -160,6 +503,58 @@ class ModelGateway:
                         raise error
                     last = error
                     continue
+
+                final_decisions = list(attempted_decisions)
+                final_decisions.append(
+                    CandidateDecision(
+                        provider=name,
+                        model=provider.model,
+                        family=provider.family,
+                        local=provider.local,
+                        tier=provider.effective_tier,
+                        quality_tier=provider.quality_tier,
+                        is_free=provider.is_free,
+                        status="selected",
+                        reason="fallback_selected" if attempted_decisions else "selected",
+                        estimated_cost_nanos=cand.estimated_cost_nanos,
+                        estimated_input_tokens=cand.estimated_input,
+                    )
+                )
+                for rest in eligible[pos + 1 :]:
+                    final_decisions.append(
+                        CandidateDecision(
+                            provider=rest.name,
+                            model=rest.provider.model,
+                            family=rest.provider.family,
+                            local=rest.provider.local,
+                            tier=rest.provider.effective_tier,
+                            quality_tier=rest.provider.quality_tier,
+                            is_free=rest.provider.is_free,
+                            status="fallback_eligible",
+                            reason="fallback_ready",
+                            estimated_cost_nanos=rest.estimated_cost_nanos,
+                            estimated_input_tokens=rest.estimated_input,
+                        )
+                    )
+                final_decisions.extend(skipped)
+                fallback_note = (
+                    f" after {len(attempted_decisions)} fallback attempt(s)"
+                    if attempted_decisions
+                    else ""
+                )
+                explanation = RoutingExplanation(
+                    route=request.route,
+                    effective_mode=effective_mode,
+                    classification=request.classification,
+                    selected_provider=name,
+                    selected_model=provider.model,
+                    estimated_cost_nanos=cand.estimated_cost_nanos,
+                    summary=(
+                        f"Mode '{effective_mode}' fulfilled request via '{name}' "
+                        f"({provider.model}){fallback_note}."
+                    ),
+                    decisions=tuple(final_decisions),
+                )
                 result = ModelResult(
                     attempt_id=attempt,
                     provider=name,
@@ -168,6 +563,7 @@ class ModelGateway:
                     structured=structured,
                     tools=calls,
                     usage=usage,
+                    routing=explanation,
                 )
                 yield ModelEvent(type="completed", result=result)
                 return

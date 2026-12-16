@@ -49,6 +49,31 @@
         { kind: "join", id: "final-join", depends_on: ["missing-only", "present-only"], policy: "collect" },
       ],
     },
+    multi_agent_triage: {
+      schema_version: 1,
+      max_model_calls: 4,
+      max_tool_calls: 2,
+      output: "triage-brief",
+      nodes: [
+        { kind: "fixture_agent", id: "security-reviewer", tools: ["read_notes"], required_terms: ["migration", "rollback"] },
+        { kind: "fixture_agent", id: "ops-reviewer", required_terms: ["migration", "recovery"] },
+        { kind: "fixture_agent", id: "compat-reviewer", required_terms: ["compatibility", "known issues"] },
+        { kind: "join", id: "triage-join", depends_on: ["security-reviewer", "ops-reviewer", "compat-reviewer"], policy: "collect" },
+        { kind: "transform", id: "missing-gaps", depends_on: ["triage-join"], when: "any_missing", select: "missing" },
+        { kind: "fan_out", id: "bounded-actions", depends_on: ["missing-gaps"], max_items: 8 },
+        { kind: "approval", id: "triage-signoff", depends_on: ["bounded-actions"], mode: "durable", action: "publish_report", ttl_seconds: 3600 },
+        { kind: "fixture_agent", id: "triage-brief", depends_on: ["triage-signoff"], tools: ["publish_report"], required_terms: ["migration"] },
+      ],
+    },
+    free_gateway_review: {
+      schema_version: 1,
+      max_model_calls: 2,
+      max_tool_calls: 0,
+      output: "gateway-agent",
+      nodes: [
+        { kind: "fixture_agent", id: "gateway-agent", required_terms: ["migration", "compatibility"], model_route: "free-review", routing_mode: "free_only" },
+      ],
+    },
   };
 
   const DEFAULT_EVAL_CASES = [
@@ -78,6 +103,8 @@
     selectedRunData: null,
     selectedSubtab: "steps",
     lastReplay: null,
+    lastDiagnosis: null,
+    gatewayRoutes: [],
     selectedArtifact: null,
     lastSessionRev: 0,
   };
@@ -95,9 +122,9 @@
   function statusPill(status) {
     const span = document.createElement("span");
     let cls = "pill-muted";
-    if (["succeeded", "approved", "active", "ok", "ready", "completed", "match"].includes(status)) cls = "pill-ok";
-    else if (["waiting_approval", "pending", "paused", "queued", "incomplete"].includes(status)) cls = "pill-warn";
-    else if (["failed", "denied", "expired", "cancelled", "rejected", "error", "different"].includes(status)) cls = "pill-err";
+    if (["succeeded", "approved", "active", "ok", "ready", "completed", "match", "healthy", "selected"].includes(status)) cls = "pill-ok";
+    else if (["waiting_approval", "pending", "paused", "queued", "incomplete", "degraded", "fallback_eligible", "skipped_remote"].includes(status)) cls = "pill-warn";
+    else if (["failed", "denied", "expired", "cancelled", "rejected", "error", "different", "rate_limited", "circuit_open", "attempted_failed", "unreachable", "http_error"].includes(status)) cls = "pill-err";
     else if (["running", "claimed"].includes(status)) cls = "pill-info";
     span.className = "pill " + cls;
     span.textContent = status;
@@ -522,6 +549,37 @@
         writeEditorSpec(spec);
       });
       addField("Memory Query", memIn);
+
+      const routeIn = document.createElement("input");
+      routeIn.type = "text";
+      routeIn.placeholder = "Optional gateway route (e.g. free-review)";
+      routeIn.value = node.model_route || "";
+      routeIn.addEventListener("change", () => {
+        const val = routeIn.value.trim();
+        if (val) node.model_route = val;
+        else {
+          delete node.model_route;
+          delete node.routing_mode;
+        }
+        writeEditorSpec(spec);
+      });
+      addField("Model Route (Gateway)", routeIn);
+
+      const modeSel = document.createElement("select");
+      ["", "free_only", "local_only", "budget_controlled", "quality_first", "configured"].forEach((m) => {
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m || "(route default)";
+        if ((node.routing_mode || "") === m) o.selected = true;
+        modeSel.appendChild(o);
+      });
+      modeSel.disabled = !node.model_route;
+      modeSel.addEventListener("change", () => {
+        if (modeSel.value && node.model_route) node.routing_mode = modeSel.value;
+        else delete node.routing_mode;
+        writeEditorSpec(spec);
+      });
+      addField("Routing Mode", modeSel);
     } else if (node.kind === "approval") {
       const modeSel = document.createElement("select");
       ["durable", "closed"].forEach((m) => {
@@ -672,6 +730,93 @@
         row.append(meta, statusPill(attempt?.status ?? step.status));
         box.append(row);
       });
+    } else if (tab === "diagnosis") {
+      const diag = state.lastDiagnosis && state.lastDiagnosis.run_id === state.selectedRunId ? state.lastDiagnosis : null;
+      if (!diag) {
+        box.textContent = "Loading run diagnosis…";
+        api("GET", "/api/v1/runs/" + state.selectedRunId + "/diagnosis").then((res) => {
+          state.lastDiagnosis = res;
+          if (state.selectedSubtab === "diagnosis" && state.selectedRunId === res.run_id) renderRunSubpanel();
+        }).catch((err) => {
+          box.textContent = "Diagnosis unavailable: " + err.message;
+        });
+        return;
+      }
+      const card = document.createElement("div");
+      card.className = "diag-card";
+      const head = document.createElement("div");
+      head.className = "toolbar";
+      head.appendChild(statusPill(diag.outcome));
+      const cat = document.createElement("span");
+      cat.className = "pill pill-muted";
+      cat.textContent = diag.root_cause_category;
+      head.appendChild(cat);
+      if (diag.recommended_fork_checkpoint_id) {
+        const forkBtn = document.createElement("button");
+        forkBtn.className = "btn btn-primary btn-sm";
+        forkBtn.textContent = "Fork Safe Checkpoint";
+        forkBtn.addEventListener("click", async () => {
+          try {
+            if (!window.confirm("Start a live run from recommended checkpoint " + diag.recommended_fork_checkpoint_id.slice(0, 10) + "?")) return;
+            const forked = await api("POST", "/api/v1/checkpoints/" + diag.recommended_fork_checkpoint_id + "/fork", undefined, { "Idempotency-Key": randomKey("fork") });
+            toast("Forked run " + forked.id.slice(0, 8), "ok");
+            await showRun(forked.id);
+          } catch (err) { toast(err.message, "err"); }
+        });
+        head.appendChild(forkBtn);
+      }
+      const sum = document.createElement("p");
+      sum.textContent = diag.summary;
+      const stats = document.createElement("div");
+      stats.className = "stat-strip";
+      [
+        "Duration: " + diag.total_duration_ms + "ms",
+        "Attempts: " + diag.total_attempts,
+        "Retries: " + diag.retried_steps,
+        "Model calls: " + diag.total_model_calls,
+        "Tool calls: " + diag.total_tool_calls,
+      ].forEach((txt) => {
+        const chip = document.createElement("span");
+        chip.className = "stat-chip";
+        chip.textContent = txt;
+        stats.appendChild(chip);
+      });
+      const ul = document.createElement("ul");
+      ul.className = "diag-list";
+      diag.remediations.forEach((stepTxt) => {
+        const li = document.createElement("li");
+        li.textContent = stepTxt;
+        ul.appendChild(li);
+      });
+      card.append(head, sum, stats, ul);
+      box.appendChild(card);
+
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "diff-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["Node", "Kind", "Status", "Attempts", "Time", "Error"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      diag.node_timeline.forEach((nd) => {
+        const tr = document.createElement("tr");
+        [nd.node_id, nd.kind, nd.status, String(nd.attempts), nd.duration_ms + "ms", nd.error_code || "-"].forEach((val) => {
+          const td = document.createElement("td");
+          td.textContent = val;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
     } else if (tab === "events") {
       d.events.forEach((ev) => {
         const row = document.createElement("div");
@@ -838,6 +983,7 @@
       const active = ["running", "queued"].includes(run.status);
       $("review-run-btn").classList.toggle("hidden", run.status !== "waiting_approval");
       $("export-otlp-btn").disabled = false;
+      $("flight-recorder-btn").disabled = false;
       $("replay-run-btn").disabled = active || run.status === "waiting_approval";
       $("cancel-run-btn").disabled = !active && run.status !== "waiting_approval";
       if (active && poll < 15) {
@@ -887,6 +1033,8 @@
       s.textContent = w.revision.slice(0, 12) + " • " + w.node_count + " nodes";
       meta.appendChild(t);
       meta.appendChild(s);
+      const actions = document.createElement("div");
+      actions.className = "toolbar";
       const loadBtn = document.createElement("button");
       loadBtn.className = "btn btn-sm";
       loadBtn.textContent = "Load";
@@ -898,8 +1046,25 @@
         writeEditorSpec(full.spec);
         toast("Loaded " + full.workflow_id, "ok");
       });
+      const expBtn = document.createElement("button");
+      expBtn.className = "btn btn-sm";
+      expBtn.textContent = "Export";
+      expBtn.addEventListener("click", async () => {
+        try {
+          const bundle = await api("GET", "/api/v1/workflows/" + w.workflow_id + "/revisions/" + w.revision + "/export");
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = w.workflow_id + "-" + w.revision.slice(0, 10) + ".bundle.json";
+          a.click();
+          URL.revokeObjectURL(url);
+          toast("Exported portable workflow bundle", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
+      actions.append(loadBtn, expBtn);
       row.appendChild(meta);
-      row.appendChild(loadBtn);
+      row.appendChild(actions);
       list.appendChild(row);
     });
     [evalSel, schedSel].forEach((sel, i) => {
@@ -951,7 +1116,26 @@
       });
       outcomes.append(strip, legend);
     } else {
-      outcomes.append("Ready for a first run. Open the studio, validate Release Review and choose Publish & Run.");
+      const msg = document.createElement("div");
+      msg.className = "toolbar";
+      const txt = document.createElement("span");
+      txt.textContent = "Ready for a first zero-credit run. Run the bundled offline checklist or open the studio.";
+      const quickBtn = document.createElement("button");
+      quickBtn.id = "quick-offline-demo";
+      quickBtn.className = "btn btn-primary btn-sm";
+      quickBtn.textContent = "Run Offline Demo Now";
+      quickBtn.addEventListener("click", async () => {
+        quickBtn.disabled = true;
+        try {
+          const rev = await api("POST", "/api/v1/workflows/release-review/revisions", TEMPLATES.release_review);
+          const run = await api("POST", "/api/v1/runs", { workflow_id: "release-review", revision: rev.revision }, { "Idempotency-Key": randomKey("demo") });
+          toast("Started offline demo run " + run.id.slice(0, 8), "ok");
+          await showRun(run.id);
+        } catch (err) { toast(err.message, "err"); }
+        finally { quickBtn.disabled = false; }
+      });
+      msg.append(txt, quickBtn);
+      outcomes.append(msg);
     }
 
     const grid = $("metrics-grid");
@@ -1220,19 +1404,75 @@
   async function refreshGateway() {
     const banner = $("gateway-state-banner");
     const bBox = $("gateway-budget-box");
+    const aBox = $("gateway-analytics-box");
     const rList = $("gateway-routes-list");
+    const hList = $("gateway-health-list");
+    const pList = $("gw-presets-list");
+    const routeSel = $("gw-explain-route");
     bBox.textContent = "";
+    aBox.textContent = "";
     rList.textContent = "";
+    hList.textContent = "";
+    pList.textContent = "";
+    routeSel.textContent = "";
+
+    // Always load static local/free provider presets (works even if --enable-gateway is off).
     try {
-      const [routes, budget] = await Promise.all([
+      const presets = await api("GET", "/api/v1/models/presets");
+      presets.forEach((pr) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const meta = document.createElement("div");
+        meta.className = "row-meta";
+        const t = document.createElement("span");
+        t.className = "row-title";
+        t.textContent = pr.name + " (" + pr.family + " · " + pr.tier + ")";
+        const s = document.createElement("span");
+        s.className = "row-sub";
+        s.textContent = pr.example_model + " — " + pr.notes;
+        meta.append(t, s);
+        const right = document.createElement("div");
+        right.className = "toolbar";
+        right.appendChild(statusPill(pr.local ? "ready" : pr.tier));
+        const cpBtn = document.createElement("button");
+        cpBtn.className = "btn btn-sm";
+        cpBtn.textContent = "Copy JSON";
+        cpBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(JSON.stringify(pr.example_config, null, 2));
+            toast("Copied " + pr.id + " config snippet", "ok");
+          } catch (_) {
+            $("gw-estimate-out").textContent = JSON.stringify(pr.example_config, null, 2);
+            toast("Shown " + pr.id + " config snippet below", "ok");
+          }
+        });
+        right.appendChild(cpBtn);
+        row.append(meta, right);
+        pList.appendChild(row);
+      });
+    } catch (_) {
+      pList.textContent = "Connect to browse local and free-tier provider presets.";
+    }
+
+    try {
+      const [routes, budget, health, analytics] = await Promise.all([
         api("GET", "/api/v1/models/routes"),
         api("GET", "/api/v1/models/budget"),
+        api("GET", "/api/v1/models/health"),
+        api("GET", "/api/v1/models/analytics"),
       ]);
-      banner.textContent = "Model Gateway active (" + routes.length + " operator routes configured).";
+      state.gatewayRoutes = routes;
+      $("gw-explain-btn").disabled = false;
+      $("discover-models-btn").disabled = false;
+      banner.textContent = "Model Gateway active (" + routes.length + " operator routes configured). Unknown pricing is never treated as free.";
+
       const bars = [
         ["Calls", budget.charged_calls, budget.charged_calls + budget.remaining_calls],
         ["Tokens", budget.charged_tokens, budget.charged_tokens + budget.remaining_tokens],
       ];
+      if (budget.cost_capped && budget.charged_nanos !== null && budget.remaining_nanos !== null) {
+        bars.push(["Budget (nanos)", budget.charged_nanos, budget.charged_nanos + budget.remaining_nanos]);
+      }
       bars.forEach(([label, used, total]) => {
         const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
         const wrap = document.createElement("div");
@@ -1249,30 +1489,76 @@
         fill.setAttribute("width", String(pct));
         fill.setAttribute("height", "10");
         fill.setAttribute("rx", "5");
-        fill.setAttribute("fill", "#3b82f6");
+        fill.setAttribute("fill", pct >= 85 ? "#f59e0b" : "#3b82f6");
         track.appendChild(fill);
         wrap.appendChild(txt);
         wrap.appendChild(track);
         bBox.appendChild(wrap);
       });
+
+      const strip = document.createElement("div");
+      strip.className = "stat-strip";
+      [
+        "Requests: " + analytics.total_requests,
+        "Fallbacks: " + analytics.fallback_requests,
+        "Rate limits: " + analytics.rate_limited_attempts,
+        "Tokens: " + analytics.total_tokens,
+        "Cost USD: " + (analytics.cost_usd ?? "unpriced"),
+      ].forEach((txt) => {
+        const chip = document.createElement("span");
+        chip.className = "stat-chip";
+        chip.textContent = txt;
+        strip.appendChild(chip);
+      });
+      aBox.appendChild(strip);
+
       routes.forEach((rt) => {
+        const opt = document.createElement("option");
+        opt.value = rt.name + "|" + rt.classification;
+        opt.textContent = rt.name + " (" + rt.classification + " · default:" + rt.default_mode + ")";
+        routeSel.appendChild(opt);
+
         const row = document.createElement("div");
         row.className = "row-item";
         const meta = document.createElement("div");
         meta.className = "row-meta";
         const t = document.createElement("span");
         t.className = "row-title";
-        t.textContent = rt.name + " (" + rt.classification + ", " + rt.timeout_seconds + "s)";
+        t.textContent = rt.name + " (" + rt.classification + ", " + rt.default_mode + ", " + rt.timeout_seconds + "s)";
         const s = document.createElement("span");
         s.className = "row-sub";
-        s.textContent = rt.candidates.map((c) => c.provider + ":" + c.model).join(" -> ");
-        meta.appendChild(t);
-        meta.appendChild(s);
+        s.textContent = rt.candidates.map((c) => c.provider + ":" + c.model + (c.is_free ? " [FREE]" : "")).join(" -> ");
+        meta.append(t, s);
         row.appendChild(meta);
         rList.appendChild(row);
       });
+
+      health.forEach((h) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const meta = document.createElement("div");
+        meta.className = "row-meta";
+        const t = document.createElement("span");
+        t.className = "row-title";
+        t.textContent = h.provider + " (" + h.family + " · " + h.model + ")";
+        const s = document.createElement("span");
+        s.className = "row-sub";
+        s.textContent = [
+          "tier=" + h.tier,
+          h.is_free ? "free" : "priced/unpriced",
+          "rpm=" + h.recent_rpm + (h.rpm_limit ? "/" + h.rpm_limit : ""),
+          "429s=" + h.rate_limit_hits,
+          h.cooldown_remaining_seconds ? "cooldown=" + h.cooldown_remaining_seconds + "s" : "",
+        ].filter(Boolean).join(" · ");
+        meta.append(t, s);
+        row.append(meta, statusPill(h.status));
+        hList.appendChild(row);
+      });
     } catch (_) {
-      banner.textContent = "Model Gateway is disabled on this server. Restart with --enable-gateway and a private gateway.json to activate.";
+      state.gatewayRoutes = [];
+      $("gw-explain-btn").disabled = true;
+      $("discover-models-btn").disabled = true;
+      banner.textContent = "Model Gateway is disabled on this server. Restart with --enable-gateway and a private gateway.json to activate live routing; token estimation and provider presets below remain available.";
     }
   }
 
@@ -1449,7 +1735,8 @@
   function showRun(runId) {
     state.selectedRunId = runId;
     state.selectedRunData = null;
-    $("replay-run-btn").disabled = $("cancel-run-btn").disabled = $("export-otlp-btn").disabled = true;
+    state.lastDiagnosis = null;
+    $("replay-run-btn").disabled = $("cancel-run-btn").disabled = $("export-otlp-btn").disabled = $("flight-recorder-btn").disabled = true;
     $("selected-run-title").textContent = "Loading run…";
     $("run-dag-canvas").replaceChildren();
     $("review-run-btn").classList.add("hidden");
@@ -1530,6 +1817,22 @@
   }
 
   $("load-template-btn").addEventListener("click", () => loadTemplate($("wf-template").value));
+  $("import-bundle-btn").addEventListener("click", () => $("import-bundle-file").click());
+  $("import-bundle-file").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const bundle = JSON.parse(await file.text());
+      const res = await api("POST", "/api/v1/workflows/import", bundle);
+      $("wf-id").value = res.workflow_id;
+      state.positions = computeAutoLayout(res.spec);
+      state.selectedNodeId = null;
+      writeEditorSpec(res.spec);
+      toast("Imported verified bundle " + res.workflow_id + " @ " + res.revision.slice(0, 10), "ok");
+      await refreshWorkflows();
+    } catch (err) { toast(err.message, "err"); }
+  });
   $("wf-json").addEventListener("input", () => { renderDag(); renderNodeInspector(); });
   $("wf-json").addEventListener("keydown", (ev) => {
     if (ev.ctrlKey && ev.key === "Enter") $("validate-wf-btn").click();
@@ -1653,6 +1956,20 @@
       toast("Exported OTLP JSON trace", "ok");
     } catch (err) { toast(err.message, "err"); }
   });
+  $("flight-recorder-btn").addEventListener("click", async () => {
+    if (!state.selectedRunId) return;
+    try {
+      const bundle = await api("GET", "/api/v1/runs/" + state.selectedRunId + "/flight-recorder");
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "flight-recorder-" + state.selectedRunId.slice(0, 10) + ".json";
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Exported flight recorder (sha256 " + bundle.sha256.slice(0, 10) + ")", "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
   $("cancel-run-btn").addEventListener("click", async () => {
     if (!state.selectedRunId) return;
     try {
@@ -1771,6 +2088,92 @@
     } catch (err) { toast(err.message, "err"); }
   });
 
+  // Model Gateway Studio actions
+  $("gw-explain-btn").addEventListener("click", async () => {
+    try {
+      const sel = $("gw-explain-route").value;
+      if (!sel) throw new Error("No gateway route available");
+      const parts = sel.split("|");
+      const body = {
+        route: parts[0],
+        classification: parts[1],
+        prompt: $("gw-explain-prompt").value.trim() || "Explain route selection",
+        routing_mode: $("gw-explain-mode").value,
+      };
+      if ($("gw-explain-max-cost").value.trim() !== "") {
+        body.max_cost_nanos = Number($("gw-explain-max-cost").value.trim());
+      }
+      const res = await api("POST", "/api/v1/models/explain", body);
+      $("gw-explain-summary").textContent = res.summary;
+      const box = $("gw-explain-result");
+      box.textContent = "";
+      res.decisions.forEach((d) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const meta = document.createElement("div");
+        meta.className = "row-meta";
+        const t = document.createElement("span");
+        t.className = "row-title";
+        t.textContent = d.provider + " (" + d.model + ")";
+        const s = document.createElement("span");
+        s.className = "row-sub";
+        s.textContent = [
+          "reason=" + d.reason,
+          "tier=" + d.tier,
+          d.estimated_cost_nanos !== null ? "est_nanos=" + d.estimated_cost_nanos : "unpriced",
+        ].join(" · ");
+        meta.append(t, s);
+        row.append(meta, statusPill(d.status));
+        box.appendChild(row);
+      });
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("gw-estimate-btn").addEventListener("click", async () => {
+    try {
+      const prompt = $("gw-est-prompt").value.trim();
+      if (!prompt) throw new Error("Enter a prompt to estimate");
+      const sel = $("gw-explain-route").value;
+      const body = {
+        prompt,
+        max_output_tokens: Number($("gw-est-max-out").value) || 256,
+      };
+      if (sel) body.route = sel.split("|")[0];
+      const res = await api("POST", "/api/v1/models/estimate", body);
+      $("gw-estimate-out").textContent = JSON.stringify(res, null, 2);
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("discover-models-btn").addEventListener("click", async () => {
+    try {
+      const items = await api("POST", "/api/v1/models/discover");
+      const box = $("gw-discover-list");
+      box.textContent = "";
+      if (!items.length) {
+        box.textContent = "No providers configured.";
+        return;
+      }
+      items.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const meta = document.createElement("div");
+        meta.className = "row-meta";
+        const t = document.createElement("span");
+        t.className = "row-title";
+        t.textContent = item.provider + " (" + item.family + ")";
+        const s = document.createElement("span");
+        s.className = "row-sub";
+        s.textContent = item.local
+          ? "model=" + item.configured_model + " · found=" + (item.discovered_models.length ? item.discovered_models.join(", ") : "none")
+          : "Remote public provider skipped during loopback discovery";
+        meta.append(t, s);
+        row.append(meta, statusPill(item.status));
+        box.appendChild(row);
+      });
+      toast("Loopback discovery completed (" + items.length + " providers)", "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
+
   // Sandbox dry-run check
   $("sb-check-btn").addEventListener("click", async () => {
     try {
@@ -1792,7 +2195,7 @@
     toast(event.reason?.message || "Request failed", "err");
   });
 
-  $("replay-run-btn").disabled = $("export-otlp-btn").disabled = $("cancel-run-btn").disabled = true;
+  $("replay-run-btn").disabled = $("export-otlp-btn").disabled = $("flight-recorder-btn").disabled = $("cancel-run-btn").disabled = true;
   loadTemplate("release_review");
   checkHealth();
 })();

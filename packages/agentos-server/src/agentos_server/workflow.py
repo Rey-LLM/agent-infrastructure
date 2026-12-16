@@ -29,6 +29,10 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowPlan:
     if spec.output not in dependencies:
         raise InvalidWorkflow("unknown_output", "Workflow output must name a declared node")
     for node in spec.nodes:
+        if isinstance(node, FixtureAgent) and node.routing_mode and not node.model_route:
+            raise InvalidWorkflow(
+                "invalid_model_route", "Setting routing_mode requires a model_route"
+            )
         if isinstance(node, FixtureAgent) and node.tool_revision and not node.tools:
             raise InvalidWorkflow("invalid_tool_pin", "A tool revision requires a declared tool")
         if (

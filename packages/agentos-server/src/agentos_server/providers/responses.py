@@ -107,7 +107,9 @@ class Decoder:
     def consume(self, frame: dict[str, Any]) -> str:
         if frame.get("error") or frame.get("type") == "error":
             raise ProviderError("provider_error")
-        if self.complete and not (self.family == "compatible" and frame.get("choices") == []):
+        if self.complete and not (
+            self.family in ("compatible", "llama_cpp") and frame.get("choices") == []
+        ):
             raise ProviderError("duplicate_completion")
         try:
             match self.family:
@@ -117,7 +119,7 @@ class Decoder:
                     delta = self.messages(frame)
                 case "gemini":
                     delta = self.gemini(frame)
-                case "compatible":
+                case "compatible" | "llama_cpp":
                     delta = self.chat(frame)
                 case "ollama":
                     delta = self.ollama(frame)

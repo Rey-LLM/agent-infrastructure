@@ -4,13 +4,15 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agentos.workflows import ResourceId
+from agentos.workflows import ResourceId, RoutingMode
 
 ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")]
 Scalar = str | int | float | bool
 PropertyType = Literal["string", "integer", "boolean", "number"]
-Family = Literal["openai", "anthropic", "gemini", "ollama", "compatible"]
+Family = Literal["openai", "anthropic", "gemini", "ollama", "llama_cpp", "compatible"]
 DataClass = Literal["local", "public"]
+ProviderTier = Literal["local", "free", "budget", "standard", "premium"]
+QualityTier = Literal["economy", "standard", "high"]
 
 
 class StrictInput(BaseModel):
@@ -64,6 +66,8 @@ class ModelRequest(StrictInput):
     continuation: Continuation | None = None
     memory_query: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\w")] | None = None
     memory_mode: Literal["lexical", "vector"] = "lexical"
+    routing_mode: RoutingMode | None = None
+    max_cost_nanos: Annotated[int, Field(ge=0, le=10**15)] | None = None
 
     @model_validator(mode="after")
     def validate_features(self) -> Self:
@@ -88,6 +92,32 @@ class UsageReport(BaseModel):
     price_version: str | None
 
 
+class CandidateDecision(StrictInput):
+    provider: ResourceId
+    model: str
+    family: Family
+    local: bool
+    tier: ProviderTier
+    quality_tier: QualityTier
+    is_free: bool
+    status: Literal["selected", "fallback_eligible", "skipped", "attempted_failed"]
+    reason: str
+    estimated_cost_nanos: int | None = None
+    estimated_input_tokens: int | None = None
+    cooldown_remaining_seconds: int | None = None
+
+
+class RoutingExplanation(StrictInput):
+    route: ResourceId
+    effective_mode: RoutingMode
+    classification: DataClass
+    selected_provider: ResourceId | None = None
+    selected_model: str | None = None
+    estimated_cost_nanos: int | None = None
+    summary: str
+    decisions: tuple[CandidateDecision, ...] = ()
+
+
 class ModelResult(BaseModel):
     attempt_id: str
     provider: ResourceId
@@ -96,6 +126,7 @@ class ModelResult(BaseModel):
     structured: dict[str, Scalar] | None = None
     tools: list[ToolCall]
     usage: UsageReport
+    routing: RoutingExplanation | None = None
 
 
 class ModelEvent(BaseModel):
@@ -134,6 +165,11 @@ class ModelCapability(StrictInput):
     price_version: ResourceId | None
     input_nanos: int | None
     output_nanos: int | None
+    tier: ProviderTier = "standard"
+    quality_tier: QualityTier = "standard"
+    is_free: bool = False
+    rpm_limit: int | None = None
+    tpm_limit: int | None = None
 
 
 class ModelRoute(StrictInput):
@@ -141,6 +177,7 @@ class ModelRoute(StrictInput):
     classification: DataClass
     timeout_seconds: int
     candidates: tuple[ModelCapability, ...]
+    default_mode: RoutingMode = "configured"
 
 
 class BudgetSnapshot(StrictInput):
@@ -153,3 +190,115 @@ class BudgetSnapshot(StrictInput):
     remaining_tokens: int
     remaining_nanos: int | None
     cost_capped: bool
+
+
+class ProviderHealthView(StrictInput):
+    provider: ResourceId
+    family: Family
+    model: str
+    local: bool
+    tier: ProviderTier
+    is_free: bool
+    status: Literal["healthy", "degraded", "rate_limited", "circuit_open"]
+    consecutive_failures: int
+    rate_limit_hits: int
+    cooldown_remaining_seconds: int
+    recent_rpm: int
+    rpm_limit: int | None = None
+    last_error_code: str | None = None
+
+
+class ProviderDiscoveryResult(StrictInput):
+    provider: ResourceId
+    family: Family
+    local: bool
+    reachable: bool
+    status: Literal["ok", "skipped_remote", "unreachable", "http_error", "malformed"]
+    configured_model: str
+    configured_model_available: bool | None = None
+    discovered_models: tuple[str, ...] = ()
+    latency_ms: int | None = None
+
+
+class ProviderAnalytics(StrictInput):
+    provider: ResourceId
+    model: str
+    total_attempts: int
+    settled_attempts: int
+    failed_attempts: int
+    unknown_attempts: int
+    rate_limited_attempts: int
+    total_tokens: int
+    charged_nanos: int | None
+    cost_usd: str | None
+    avg_elapsed_ms: float | None
+
+
+class RouteAnalytics(StrictInput):
+    route: ResourceId
+    total_requests: int
+    fallback_requests: int
+    total_attempts: int
+    total_tokens: int
+    charged_nanos: int | None
+
+
+class GatewayAnalytics(StrictInput):
+    workspace_id: ResourceId
+    total_requests: int
+    total_attempts: int
+    settled_attempts: int
+    failed_attempts: int
+    unknown_attempts: int
+    rate_limited_attempts: int
+    fallback_requests: int
+    total_tokens: int
+    charged_nanos: int | None
+    cost_usd: str | None
+    by_provider: tuple[ProviderAnalytics, ...] = ()
+    by_route: tuple[RouteAnalytics, ...] = ()
+
+
+class ProviderPreset(StrictInput):
+    id: ResourceId
+    name: str
+    family: Family
+    tier: ProviderTier
+    quality_tier: QualityTier
+    local: bool
+    default_endpoint: str
+    example_model: str
+    requires_secret_env: bool
+    recommended_secret_env: str | None = None
+    notes: str
+    example_config: dict[str, object]
+
+
+class TokenEstimateRequest(StrictInput):
+    prompt: Annotated[str, Field(min_length=1, max_length=16384)]
+    max_output_tokens: Annotated[int, Field(ge=1, le=8192)] = 256
+    route: ResourceId | None = None
+    routing_mode: RoutingMode | None = None
+
+
+class CandidateTokenFit(StrictInput):
+    provider: ResourceId
+    model: str
+    context_tokens: int
+    fits: bool
+    utilization_pct: float
+    estimated_cost_nanos: int | None = None
+    is_free: bool = False
+
+
+class TokenEstimateResult(StrictInput):
+    prompt_bytes: int
+    prompt_chars: int
+    conservative_input_tokens: int
+    heuristic_input_tokens: int
+    reserved_output_tokens: int
+    estimated_total_tokens: int
+    compacted_bytes: int
+    potential_savings_bytes: int
+    hints: tuple[str, ...] = ()
+    candidates: tuple[CandidateTokenFit, ...] = ()

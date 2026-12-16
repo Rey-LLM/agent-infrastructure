@@ -29,8 +29,9 @@ Local runtime commands (`init`, `doctor`, `db migrate|backup|restore`, `serve`, 
 
 Available commands include
 
-- `agentos workflows list|validate|publish|get`
-- `agentos runs list|submit|get|events|steps|tools|cancel|checkpoints|replay|fork`
+- `agentos workflows list|validate|publish|get|export|import`
+- `agentos templates list`
+- `agentos runs list|submit|get|events|steps|tools|cancel|checkpoints|replay|diagnose|flight-recorder|fork`
 - `agentos tools list` and `agentos mcp list`
 - `agentos approvals list|approve|deny`
 - `agentos artifacts list|get`
@@ -41,4 +42,4 @@ Available commands include
 - `agentos metrics`
 - `agentos schedules create (--interval N | --cron EXPR)|list|pause|resume|cancel|trigger`
 - `agentos sandbox status|policy|check`
-- `agentos models routes|budget|usage`
+- `agentos models routes|budget|usage|explain|health|discover|analytics|presets|estimate`

@@ -1,0 +1,17 @@
+name: Workflow improvement
+description: Describe a concrete problem and how to tell when it is solved.
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What are you trying to do?
+      description: Where does the current workflow fail or require extra work?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example and acceptance check
+      description: Include synthetic inputs, expected behavior and any data or permission boundaries.
+    validations:
+      required: true

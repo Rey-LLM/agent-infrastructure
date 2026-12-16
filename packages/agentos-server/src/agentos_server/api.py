@@ -24,10 +24,17 @@ from agentos.memory import (
 )
 from agentos.models import (
     BudgetSnapshot,
+    GatewayAnalytics,
     ModelEvent,
     ModelRequest,
     ModelResult,
     ModelRoute,
+    ProviderDiscoveryResult,
+    ProviderHealthView,
+    ProviderPreset,
+    RoutingExplanation,
+    TokenEstimateRequest,
+    TokenEstimateResult,
     UsageAttempt,
 )
 from agentos.observability import (
@@ -37,7 +44,14 @@ from agentos.observability import (
     SpanView,
     WorkspaceMetrics,
 )
-from agentos.recovery import CheckpointView, ReplayResult, ScheduleCreate, ScheduleView
+from agentos.recovery import (
+    CheckpointView,
+    FlightRecorderBundle,
+    ReplayResult,
+    RunDiagnosis,
+    ScheduleCreate,
+    ScheduleView,
+)
 from agentos.runs import RunEvent, RunRequest, RunView, StepView
 from agentos.security import (
     ApprovalDecision,
@@ -51,11 +65,13 @@ from agentos.security import (
 )
 from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
 from agentos.workflows import (
+    PortableWorkflowBundle,
     ResourceId,
     RevisionId,
     WorkflowRevision,
     WorkflowSpec,
     WorkflowSummary,
+    WorkflowTemplate,
 )
 from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -83,6 +99,7 @@ from agentos_server.database import (
 )
 from agentos_server.diagnostics import emit
 from agentos_server.fixture_worker import work_fixtures
+from agentos_server.flight_recorder import build_flight_recorder, diagnose_run, estimate_tokens
 from agentos_server.guards import contains_secret, frame_untrusted_memory
 from agentos_server.mcp_client import activate_mcp, load_mcp_config
 from agentos_server.mcp_server import create_streamable_http_manager
@@ -95,9 +112,9 @@ from agentos_server.observability import (
 )
 from agentos_server.plugins import activate
 from agentos_server.profile import LOCAL_BIND, LOCAL_WORKSPACE, LocalProfile
-from agentos_server.providers.config import GatewayConfig, ProviderError
+from agentos_server.providers.config import GatewayConfig, ProviderError, provider_presets
 from agentos_server.providers.gateway import ModelGateway
-from agentos_server.providers.ledger import budget_snapshot, inspect_usage
+from agentos_server.providers.ledger import budget_snapshot, gateway_analytics, inspect_usage
 from agentos_server.recovery import (
     CheckpointRepository,
     RecoveryError,
@@ -109,6 +126,11 @@ from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.sandbox import PolicyEnforcedSandbox, SandboxRequest
 from agentos_server.scheduler import RunKey, now_ms
 from agentos_server.security import ApprovalError, ApprovalRepository, ArtifactRepository
+from agentos_server.templates import (
+    builtin_templates,
+    export_workflow_bundle,
+    verify_workflow_bundle,
+)
 from agentos_server.vector import Qdrant, project_loop, retrieve
 from agentos_server.workflow import InvalidWorkflow, compile_workflow
 from agentos_server.workflow_repository import WorkflowRepository
@@ -204,7 +226,15 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
             json.loads(body, object_pairs_hook=unique_json_object)
             data = model.model_validate_json(body)
         if isinstance(
-            data, (WorkflowSpec, StatePatch, MemoryWrite, EvalSuiteRequest, ScheduleCreate)
+            data,
+            (
+                WorkflowSpec,
+                PortableWorkflowBundle,
+                StatePatch,
+                MemoryWrite,
+                EvalSuiteRequest,
+                ScheduleCreate,
+            ),
         ) and contains_secret(data.model_dump()):
             raise Denial(
                 422, "secret_detected", "Remove credentials and private keys before saving"
@@ -258,6 +288,7 @@ def create_app(
         else None
     )
     index = Qdrant(qdrant_port) if qdrant_port else None
+    gateway = ModelGateway(engine, config) if config is not None else None
 
     wake_worker = asyncio.Event()
 
@@ -271,7 +302,7 @@ def create_app(
             if mcp_manager is not None:
                 await stack.enter_async_context(mcp_manager.run())
             tasks = await stack.enter_async_context(asyncio.TaskGroup())
-            tasks.create_task(work_fixtures(engine, stop, registry, wake_worker))
+            tasks.create_task(work_fixtures(engine, stop, registry, wake_worker, gateway))
             tasks.create_task(project_loop(engine, index, stop))
             tasks.create_task(schedule_loop(engine, stop, wake_worker))
             try:
@@ -521,6 +552,76 @@ def create_app(
             return await WorkflowRepository(connection, scope.workspace_id).list_revisions(
                 limit=limit
             )
+
+    @app.get("/api/v1/templates", response_model=list[WorkflowTemplate])
+    async def list_templates(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[WorkflowTemplate]:
+        return builtin_templates()
+
+    @app.post(
+        "/api/v1/workflows/import",
+        response_model=WorkflowRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PortableWorkflowBundle.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def import_workflow_bundle(
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkflowRevision:
+        bundle = await read_json(request, PortableWorkflowBundle)
+        try:
+            plan = verify_workflow_bundle(bundle)
+        except InvalidWorkflow as exc:
+            raise Denial(422, exc.code, exc.title) from None
+        try:
+            async with engine.begin() as connection:
+                repo = WorkflowRepository(connection, scope.workspace_id)
+                created = await repo.publish(
+                    bundle.workflow_id,
+                    plan,
+                    actor_id=scope.actor_id,
+                    request_id=request.state.request_id,
+                )
+        except SQLAlchemyError:
+            emit("database_unavailable", request_id=request.state.request_id)
+            raise Denial(503, "not_ready", "Storage is unavailable") from None
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = (
+            f"/api/v1/workflows/{bundle.workflow_id}/revisions/{plan.revision}"
+        )
+        return WorkflowRevision(
+            workflow_id=bundle.workflow_id, revision=plan.revision, spec=bundle.spec
+        )
+
+    @app.get(
+        "/api/v1/workflows/{workflow_id}/revisions/{revision}/export",
+        response_model=PortableWorkflowBundle,
+    )
+    async def export_workflow(
+        request: Request,
+        workflow_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PortableWorkflowBundle:
+        try:
+            async with engine.connect() as connection:
+                view = await WorkflowRepository(connection, scope.workspace_id).get(
+                    workflow_id, revision
+                )
+        except SQLAlchemyError:
+            emit("database_unavailable", request_id=request.state.request_id)
+            raise Denial(503, "not_ready", "Storage is unavailable") from None
+        if view is None:
+            raise Denial(404, "not_found", "Workflow revision not found")
+        return export_workflow_bundle(view)
 
     @app.get(
         "/api/v1/workflows/{workflow_id}/revisions/{revision}",
@@ -918,6 +1019,22 @@ def create_app(
         async with engine.connect() as db:
             return await replay_run(db, scope.workspace_id, run_id)
 
+    @app.get("/api/v1/runs/{run_id}/diagnosis", response_model=RunDiagnosis)
+    async def diagnose_persisted_run(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> RunDiagnosis:
+        async with engine.connect() as db:
+            return await diagnose_run(db, scope.workspace_id, run_id)
+
+    @app.get("/api/v1/runs/{run_id}/flight-recorder", response_model=FlightRecorderBundle)
+    async def export_run_flight_recorder(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> FlightRecorderBundle:
+        async with engine.connect() as db:
+            return await build_flight_recorder(db, scope.workspace_id, run_id)
+
     @app.post("/api/v1/checkpoints/{checkpoint_id}/fork", status_code=202, response_model=RunView)
     async def fork_checkpoint(
         checkpoint_id: RunId,
@@ -1153,7 +1270,26 @@ def create_app(
                 session_id, patch
             )
 
-    if config is not None:
+    @app.get("/api/v1/models/presets", response_model=list[ProviderPreset])
+    async def model_presets(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[ProviderPreset]:
+        return provider_presets()
+
+    @app.post(
+        "/api/v1/models/estimate",
+        response_model=TokenEstimateResult,
+        openapi_extra=body_docs(TokenEstimateRequest),
+    )
+    async def model_estimate(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TokenEstimateResult:
+        body = await read_json(request, TokenEstimateRequest)
+        return estimate_tokens(body, gateway)
+
+    if gateway is not None:
+        active_gateway = gateway
 
         async def model_input(request: Request, scope: LocalPrincipal) -> ModelRequest:
             data = await read_json(request, ModelRequest)
@@ -1180,8 +1316,6 @@ def create_app(
                 raise ProviderError("context_limit")
             return data.model_copy(update={"prompt": prompt})
 
-        gateway = ModelGateway(engine, config)
-
         @app.exception_handler(ProviderError)
         async def provider_error(request: Request, exc: ProviderError) -> JSONResponse:
             status = {
@@ -1189,10 +1323,15 @@ def create_app(
                 "gateway_busy": 429,
                 "route_denied": 403,
                 "egress_denied": 403,
+                "non_local_denied": 403,
+                "paid_denied_in_free_mode": 403,
+                "unpriced_not_free": 422,
+                "unpriced_route": 422,
                 "context_limit": 422,
                 "unsupported_capability": 422,
                 "refused": 422,
                 "missing_credential": 503,
+                "circuit_open": 503,
                 "provider_timeout": 504,
                 "rate_limited": 429,
             }.get(exc.code, 502)
@@ -1216,14 +1355,44 @@ def create_app(
         async def model_routes(
             scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
         ) -> list[ModelRoute]:
-            return gateway.config.catalog()
+            return active_gateway.config.catalog()
 
         @app.get("/api/v1/models/budget")
         async def model_budget(
             scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
         ) -> BudgetSnapshot:
             async with engine.connect() as db:
-                return await budget_snapshot(db, scope.workspace_id, gateway.config)
+                return await budget_snapshot(db, scope.workspace_id, active_gateway.config)
+
+        @app.get("/api/v1/models/health", response_model=list[ProviderHealthView])
+        async def model_health(
+            scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        ) -> list[ProviderHealthView]:
+            return active_gateway.health_snapshot()
+
+        @app.post("/api/v1/models/discover", response_model=list[ProviderDiscoveryResult])
+        async def discover_models(
+            scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        ) -> list[ProviderDiscoveryResult]:
+            return await active_gateway.discover_providers()
+
+        @app.get("/api/v1/models/analytics", response_model=GatewayAnalytics)
+        async def model_analytics(
+            scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        ) -> GatewayAnalytics:
+            async with engine.connect() as db:
+                return await gateway_analytics(db, scope.workspace_id)
+
+        @app.post(
+            "/api/v1/models/explain",
+            response_model=RoutingExplanation,
+            openapi_extra=model_schema,
+        )
+        async def explain_model_route(
+            request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
+        ) -> RoutingExplanation:
+            body = await read_json(request, ModelRequest)
+            return active_gateway.explain(body, streaming=False)
 
         @app.get("/api/v1/models/usage/{request_id}", response_model=list[UsageAttempt])
         async def usage_history(
@@ -1239,7 +1408,7 @@ def create_app(
             request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
         ) -> ModelResult:
             body = await model_input(request, scope)
-            return await gateway.generate(scope.workspace_id, body, request.state.request_id)
+            return await active_gateway.generate(scope.workspace_id, body, request.state.request_id)
 
         @app.post(
             "/api/v1/models/stream",
@@ -1251,7 +1420,7 @@ def create_app(
             request: Request, scope: Annotated[LocalPrincipal, Depends(workspace_scope)]
         ) -> StreamingResponse:
             body = await model_input(request, scope)
-            events = gateway.stream(scope.workspace_id, body, request.state.request_id)
+            events = active_gateway.stream(scope.workspace_id, body, request.state.request_id)
             first = await anext(events)
 
             async def stream_body() -> AsyncIterator[str]:

@@ -52,3 +52,11 @@ Previously, the CLI loaded a default local bearer token even for an operator-sup
 ## Evaluation validity
 
 An empty expectation map previously earned a perfect score. Duplicate IDs collapsed when comparing, and different case sets could produce a delta from unrelated totals. New submissions reject empty expectations and repeated IDs. Comparison rejects incompatible IDs and expectations, including ambiguous historical cases. The notes themselves remain outside the comparison contract. The offline example uses identical synthetic text for both revisions.
+
+## Free & Budget Gateway, workflow egress, and flight recorder hardening
+
+- **Unknown pricing is never treated as free**: `Provider.is_free` requires explicit zero pricing (`price is not None and input_nanos == 0 and output_nanos == 0`) combined with local loopback status or `tier == "free"`. Unpriced candidates (`price: null`) are rejected in `free_only` (`unpriced_not_free`), `budget_controlled` (`unpriced_route`), and per-request `max_cost_nanos` checks.
+- **Private workflow memory cannot egress to public model routes**: During review of workflow-to-gateway execution (`GatewayBackedModel`), combining `memory_query` with a `public`-classified `model_route` would have forwarded private actor memory to an external provider. `GatewayBackedModel` now fails closed with `model_egress_denied` unless the target route is `local` (`127.0.0.1`), matching `ModelRequest` validation.
+- **Loopback-only discovery**: `POST /api/v1/models/discover` probes only configured literal `127.0.0.1` endpoints with redirects, cookies, and proxy env disabled and a 256 KiB cap; remote providers return `skipped_remote` without outbound network traffic.
+- **SDK redirect denial**: `AgentOSClient` explicitly rejects HTTP 3xx responses with `redirect_denied` instead of attempting to parse redirect bodies.
+- **Sanitized flight recorder and portable workflow imports**: `POST /api/v1/workflows/import` checks `PortableWorkflowBundle` inputs for recognizable secrets and verifies the compiled SHA-256 digest (`bundle_digest_mismatch` on tampering). `GET /api/v1/runs/{run_id}/flight-recorder` excludes private memory contents and re-redacts stored approval reasons and trace span attributes before hashing and export.
