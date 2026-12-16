@@ -3,78 +3,122 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  const TEMPLATES = {
-    release_review: {
-      schema_version: 1,
-      max_model_calls: 3,
-      max_tool_calls: 1,
-      output: "review",
-      nodes: [
-        { kind: "fixture_agent", id: "operator-checklist", required_terms: ["migration", "rollback"] },
-        { kind: "fixture_agent", id: "user-checklist", required_terms: ["compatibility", "known issues"] },
-        { kind: "join", id: "review", depends_on: ["operator-checklist", "user-checklist"], policy: "fail_fast" },
-      ],
+  const TEMPLATE_META = [
+    {
+      key: "release_review",
+      id: "release-review",
+      name: "Release Review",
+      category: "offline",
+      desc: "Two parallel checklist agents merged via a fail-fast join. Runs offline at $0.",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 3,
+        max_tool_calls: 1,
+        output: "review",
+        nodes: [
+          { kind: "fixture_agent", id: "operator-checklist", required_terms: ["migration", "rollback"] },
+          { kind: "fixture_agent", id: "user-checklist", required_terms: ["compatibility", "known issues"] },
+          { kind: "join", id: "review", depends_on: ["operator-checklist", "user-checklist"], policy: "fail_fast" },
+        ],
+      },
     },
-    approval_publish: {
-      schema_version: 1,
-      max_model_calls: 3,
-      max_tool_calls: 1,
-      output: "publisher",
-      nodes: [
-        { kind: "fixture_agent", id: "operator-checklist", required_terms: ["migration", "rollback"] },
-        { kind: "fixture_agent", id: "user-checklist", required_terms: ["compatibility", "known issues"] },
-        { kind: "join", id: "review", depends_on: ["operator-checklist", "user-checklist"] },
-        { kind: "approval", id: "publish-gate", depends_on: ["review"], mode: "durable", action: "publish_report", ttl_seconds: 3600 },
-        { kind: "fixture_agent", id: "publisher", depends_on: ["publish-gate"], tools: ["publish_report"], required_terms: ["migration"] },
-      ],
+    {
+      key: "approval_publish",
+      id: "publish-report",
+      name: "Approval-Gated Publish",
+      category: "approvals",
+      desc: "Parallel review pausing at a durable human gate before writing a SHA-256 report.",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 3,
+        max_tool_calls: 1,
+        output: "publisher",
+        nodes: [
+          { kind: "fixture_agent", id: "operator-checklist", required_terms: ["migration", "rollback"] },
+          { kind: "fixture_agent", id: "user-checklist", required_terms: ["compatibility", "known issues"] },
+          { kind: "join", id: "review", depends_on: ["operator-checklist", "user-checklist"] },
+          { kind: "approval", id: "publish-gate", depends_on: ["review"], mode: "durable", action: "publish_report", ttl_seconds: 3600 },
+          { kind: "fixture_agent", id: "publisher", depends_on: ["publish-gate"], tools: ["publish_report"], required_terms: ["migration"] },
+        ],
+      },
     },
-    memory_review: {
-      schema_version: 1,
-      max_model_calls: 2,
-      max_tool_calls: 0,
-      output: "memory-check",
-      nodes: [
-        { kind: "fixture_agent", id: "memory-check", memory_query: "rollback", required_terms: ["migration", "rollback"] },
-      ],
+    {
+      key: "memory_review",
+      id: "memory-review",
+      name: "Memory-Augmented Review",
+      category: "memory",
+      desc: "Retrieves actor-scoped lexical memory and flags uncaptured context on offline replay.",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 2,
+        max_tool_calls: 0,
+        output: "memory-check",
+        nodes: [
+          { kind: "fixture_agent", id: "memory-check", memory_query: "rollback", required_terms: ["migration", "rollback"] },
+        ],
+      },
     },
-    conditional_branch: {
-      schema_version: 1,
-      max_model_calls: 2,
-      max_tool_calls: 1,
-      output: "final-join",
-      nodes: [
-        { kind: "fixture_agent", id: "audit", tools: ["read_notes"], required_terms: ["migration", "rollback"] },
-        { kind: "transform", id: "missing-only", depends_on: ["audit"], when: "any_missing", select: "missing" },
-        { kind: "transform", id: "present-only", depends_on: ["audit"], when: "all_present", select: "present" },
-        { kind: "join", id: "final-join", depends_on: ["missing-only", "present-only"], policy: "collect" },
-      ],
+    {
+      key: "conditional_branch",
+      id: "conditional-review",
+      name: "Conditional Branch & Transform",
+      category: "branching",
+      desc: "Calls read_notes and routes findings through conditional transform branches.",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 2,
+        max_tool_calls: 1,
+        output: "final-join",
+        nodes: [
+          { kind: "fixture_agent", id: "audit", tools: ["read_notes"], required_terms: ["migration", "rollback"] },
+          { kind: "transform", id: "missing-only", depends_on: ["audit"], when: "any_missing", select: "missing" },
+          { kind: "transform", id: "present-only", depends_on: ["audit"], when: "all_present", select: "present" },
+          { kind: "join", id: "final-join", depends_on: ["missing-only", "present-only"], policy: "collect" },
+        ],
+      },
     },
-    multi_agent_triage: {
-      schema_version: 1,
-      max_model_calls: 4,
-      max_tool_calls: 2,
-      output: "triage-brief",
-      nodes: [
-        { kind: "fixture_agent", id: "security-reviewer", tools: ["read_notes"], required_terms: ["migration", "rollback"] },
-        { kind: "fixture_agent", id: "ops-reviewer", required_terms: ["migration", "recovery"] },
-        { kind: "fixture_agent", id: "compat-reviewer", required_terms: ["compatibility", "known issues"] },
-        { kind: "join", id: "triage-join", depends_on: ["security-reviewer", "ops-reviewer", "compat-reviewer"], policy: "collect" },
-        { kind: "transform", id: "missing-gaps", depends_on: ["triage-join"], when: "any_missing", select: "missing" },
-        { kind: "fan_out", id: "bounded-actions", depends_on: ["missing-gaps"], max_items: 8 },
-        { kind: "approval", id: "triage-signoff", depends_on: ["bounded-actions"], mode: "durable", action: "publish_report", ttl_seconds: 3600 },
-        { kind: "fixture_agent", id: "triage-brief", depends_on: ["triage-signoff"], tools: ["publish_report"], required_terms: ["migration"] },
-      ],
+    {
+      key: "multi_agent_triage",
+      id: "incident-triage",
+      name: "Multi-Agent Incident Triage",
+      category: "multi-agent",
+      desc: "Three specialist agents collaborate, filter missing gaps, bound fan-out, and request signoff.",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 4,
+        max_tool_calls: 2,
+        output: "triage-brief",
+        nodes: [
+          { kind: "fixture_agent", id: "security-reviewer", tools: ["read_notes"], required_terms: ["migration", "rollback"] },
+          { kind: "fixture_agent", id: "ops-reviewer", required_terms: ["migration", "recovery"] },
+          { kind: "fixture_agent", id: "compat-reviewer", required_terms: ["compatibility", "known issues"] },
+          { kind: "join", id: "triage-join", depends_on: ["security-reviewer", "ops-reviewer", "compat-reviewer"], policy: "collect" },
+          { kind: "transform", id: "missing-gaps", depends_on: ["triage-join"], when: "any_missing", select: "missing" },
+          { kind: "fan_out", id: "bounded-actions", depends_on: ["missing-gaps"], max_items: 8 },
+          { kind: "approval", id: "triage-signoff", depends_on: ["bounded-actions"], mode: "durable", action: "publish_report", ttl_seconds: 3600 },
+          { kind: "fixture_agent", id: "triage-brief", depends_on: ["triage-signoff"], tools: ["publish_report"], required_terms: ["migration"] },
+        ],
+      },
     },
-    free_gateway_review: {
-      schema_version: 1,
-      max_model_calls: 2,
-      max_tool_calls: 0,
-      output: "gateway-agent",
-      nodes: [
-        { kind: "fixture_agent", id: "gateway-agent", required_terms: ["migration", "compatibility"], model_route: "free-review", routing_mode: "free_only" },
-      ],
+    {
+      key: "free_gateway_review",
+      id: "free-gateway-review",
+      name: "Free & Local Model Gateway Review",
+      category: "gateway",
+      desc: "Routes an agent step through Model Gateway with routing_mode='free_only' (requires --enable-gateway).",
+      spec: {
+        schema_version: 1,
+        max_model_calls: 2,
+        max_tool_calls: 0,
+        output: "gateway-agent",
+        nodes: [
+          { kind: "fixture_agent", id: "gateway-agent", required_terms: ["migration", "compatibility"], model_route: "free-review", routing_mode: "free_only" },
+        ],
+      },
     },
-  };
+  ];
+
+  const TEMPLATES = Object.fromEntries(TEMPLATE_META.map((t) => [t.key, t.spec]));
 
   const DEFAULT_EVAL_CASES = [
     {
@@ -89,6 +133,14 @@
     },
   ];
 
+  const KIND_ACCENT = {
+    fixture_agent: "var(--accent)",
+    approval: "var(--warn)",
+    join: "var(--ok)",
+    transform: "var(--text-secondary)",
+    fan_out: "var(--text-secondary)",
+  };
+
   const state = {
     token: "",
     connected: false,
@@ -96,17 +148,25 @@
     selectedNodeId: null,
     positions: {},
     zoom: 1,
+    pan: { x: 0, y: 0 },
     dragging: null,
+    panning: null,
+    tools: [],
     workflows: [],
     runs: [],
     selectedRunId: null,
     selectedRunData: null,
+    selectedRunNodeId: null,
     selectedSubtab: "steps",
     lastReplay: null,
     lastDiagnosis: null,
     gatewayRoutes: [],
+    gatewayHealth: [],
+    gatewayFilter: "all",
     selectedArtifact: null,
     lastSessionRev: 0,
+    cmdIndex: 0,
+    cmdMatches: [],
   };
 
   function $(id) { return document.getElementById(id); }
@@ -116,19 +176,74 @@
     el.className = "toast" + (kind ? " " + kind : "");
     el.textContent = message;
     $("toast-stack").appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    setTimeout(() => el.remove(), 3800);
   }
 
-  function statusPill(status) {
-    const span = document.createElement("span");
-    let cls = "pill-muted";
-    if (["succeeded", "approved", "active", "ok", "ready", "completed", "match", "healthy", "selected"].includes(status)) cls = "pill-ok";
-    else if (["waiting_approval", "pending", "paused", "queued", "incomplete", "degraded", "fallback_eligible", "skipped_remote"].includes(status)) cls = "pill-warn";
-    else if (["failed", "denied", "expired", "cancelled", "rejected", "error", "different", "rate_limited", "circuit_open", "attempted_failed", "unreachable", "http_error"].includes(status)) cls = "pill-err";
-    else if (["running", "claimed"].includes(status)) cls = "pill-info";
-    span.className = "pill " + cls;
-    span.textContent = status;
-    return span;
+  function statusKind(status) {
+    if (["succeeded", "approved", "active", "ok", "ready", "completed", "match", "healthy", "selected"].includes(status)) return "ok";
+    if (["waiting_approval", "pending", "paused", "queued", "incomplete", "degraded", "fallback_eligible", "skipped_remote", "waiting"].includes(status)) return "warn";
+    if (["failed", "denied", "expired", "cancelled", "rejected", "error", "different", "rate_limited", "circuit_open", "attempted_failed", "unreachable", "http_error"].includes(status)) return "err";
+    if (["running", "claimed"].includes(status)) return "info";
+    return "muted";
+  }
+
+  function statusIndicator(status, labelOverride) {
+    const wrap = document.createElement("span");
+    wrap.className = "status-inline";
+    const dot = document.createElement("span");
+    dot.className = "status-dot dot-" + statusKind(status);
+    dot.setAttribute("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.className = "status-label";
+    txt.textContent = labelOverride || status;
+    wrap.append(dot, txt);
+    return wrap;
+  }
+
+  function setStatusInline(id, status, text) {
+    const el = $(id);
+    if (!el) return;
+    el.replaceChildren();
+    const dot = document.createElement("span");
+    dot.className = "status-dot dot-" + statusKind(status);
+    dot.setAttribute("aria-hidden", "true");
+    const lbl = document.createElement("span");
+    lbl.className = "status-label";
+    lbl.textContent = text;
+    el.append(dot, lbl);
+  }
+
+  function tagInline(text, variant) {
+    const el = document.createElement("span");
+    el.className = "tag-inline" + (variant ? " tag-" + variant : "");
+    el.textContent = text;
+    return el;
+  }
+
+  function confirmAction(title, message, confirmLabel) {
+    return new Promise((resolve) => {
+      const dlg = $("confirm-dialog");
+      $("confirm-title").textContent = title;
+      $("confirm-message").textContent = message;
+      $("confirm-ok-btn").textContent = confirmLabel || "Confirm";
+      const cleanup = (accepted) => {
+        $("confirm-ok-btn").removeEventListener("click", onOk);
+        $("confirm-cancel-btn").removeEventListener("click", onCancel);
+        dlg.removeEventListener("cancel", onCancel);
+        if (dlg.open) dlg.close();
+        resolve(accepted);
+      };
+      const onOk = () => cleanup(true);
+      const onCancel = (ev) => {
+        if (ev) ev.preventDefault();
+        cleanup(false);
+      };
+      $("confirm-ok-btn").addEventListener("click", onOk);
+      $("confirm-cancel-btn").addEventListener("click", onCancel);
+      dlg.addEventListener("cancel", onCancel);
+      dlg.showModal();
+      $("confirm-ok-btn").focus();
+    });
   }
 
   async function api(method, path, body, extraHeaders) {
@@ -155,27 +270,76 @@
     return (prefix || "ui") + "-" + Math.random().toString(16).slice(2) + Date.now().toString(16);
   }
 
+  function renderThemeIcon(theme) {
+    const btn = $("theme-toggle");
+    if (!btn) return;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    if (theme === "light") {
+      btn.title = "Switch to Dark theme";
+      btn.setAttribute("aria-label", "Switch to Dark theme");
+      const moon = document.createElementNS(SVG_NS, "path");
+      moon.setAttribute("d", "M12.8 10.2A5.5 5.5 0 0 1 5.8 3.2a5.5 5.5 0 1 0 7 7z");
+      svg.appendChild(moon);
+    } else {
+      btn.title = "Switch to Light theme";
+      btn.setAttribute("aria-label", "Switch to Light theme");
+      const c = document.createElementNS(SVG_NS, "circle");
+      c.setAttribute("cx", "8");
+      c.setAttribute("cy", "8");
+      c.setAttribute("r", "3");
+      const rays = document.createElementNS(SVG_NS, "path");
+      rays.setAttribute("d", "M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1");
+      svg.append(c, rays);
+    }
+    btn.replaceChildren(svg);
+  }
+
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    const root = document.documentElement;
+    root.classList.add("no-theme-transition");
+    root.setAttribute("data-theme", next);
+    void root.offsetHeight;
+    root.classList.remove("no-theme-transition");
+    renderThemeIcon(next);
+    try { localStorage.setItem("agentos_theme", next); } catch (_) {}
+  }
+
+  function formatUsd(raw) {
+    if (raw === null || raw === undefined) return "unpriced";
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n === 0) return "$0.00";
+    return "$" + n.toFixed(6);
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  }
+
+  function toggleSidebar() {
+    const shell = $("app-shell");
+    const collapsed = shell.classList.toggle("collapsed");
+    $("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
+    try { localStorage.setItem("agentos_sidebar", collapsed ? "collapsed" : "open"); } catch (_) {}
+  }
+
   async function checkHealth() {
     try {
       const resp = await fetch("/health/ready", { credentials: "omit" });
-      const pill = $("health-pill");
-      if (resp.ok) {
-        pill.textContent = "API Ready";
-        pill.className = "pill pill-ok";
-      } else {
-        pill.textContent = "Unready";
-        pill.className = "pill pill-err";
-      }
+      if (resp.ok) setStatusInline("health-pill", "ok", "API Ready");
+      else setStatusInline("health-pill", "err", "Unready");
     } catch (_) {
-      $("health-pill").textContent = "Offline";
-      $("health-pill").className = "pill pill-err";
+      setStatusInline("health-pill", "err", "Offline");
     }
   }
 
   function workflowId() {
     const id = $("wf-id").value.trim();
     if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
-      throw new Error("Use 1–64 lowercase letters, digits, underscores or hyphens for the workflow ID.");
+      throw new Error("Use 1–64 lowercase letters, digits, underscores or hyphens for workflow_id.");
     }
     return id;
   }
@@ -189,6 +353,24 @@
       throw new Error("Use up to 16 nodes with an ID, kind and valid lists.");
     }
     return spec;
+  }
+
+  function lintSpecNodes(spec) {
+    const errors = Object.create(null);
+    const seen = new Set();
+    const ids = new Set(spec.nodes.map((n) => n.id));
+    spec.nodes.forEach((n) => {
+      const errs = [];
+      if (!/^[a-z0-9_-]{1,64}$/.test(n.id)) errs.push("Invalid ID");
+      if (seen.has(n.id)) errs.push("Duplicate ID");
+      seen.add(n.id);
+      if (n.depends_on && n.depends_on.some((d) => !ids.has(d) || d === n.id)) errs.push("Bad dependency");
+      if (n.kind === "fixture_agent" && (!Array.isArray(n.required_terms) || !n.required_terms.length)) errs.push("Needs terms");
+      if (n.kind === "fixture_agent" && n.routing_mode && !n.model_route) errs.push("Route required");
+      if (n.kind === "join" && (!Array.isArray(n.depends_on) || n.depends_on.length < 2)) errs.push("Join needs >=2 deps");
+      if (errs.length) errors[n.id] = errs.join("; ");
+    });
+    return errors;
   }
 
   function writeEditorSpec(spec) {
@@ -218,7 +400,7 @@
     const rows = Math.max(1, ...Object.values(cols).map((col) => col.length));
     Object.keys(cols).forEach((c) => {
       cols[c].forEach((n, idx) => {
-        nextPos[n.id] = { x: 40 + Number(c) * 210, y: 42 + (idx + (rows - cols[c].length) / 2) * 106 };
+        nextPos[n.id] = { x: 36 + Number(c) * 218, y: 36 + (idx + (rows - cols[c].length) / 2) * 102 };
       });
     });
     return nextPos;
@@ -229,13 +411,13 @@
     const marker = document.createElementNS(SVG_NS, "marker");
     marker.setAttribute("id", id);
     marker.setAttribute("viewBox", "0 0 10 10");
-    marker.setAttribute("refX", "9");
+    marker.setAttribute("refX", "8.5");
     marker.setAttribute("refY", "5");
     marker.setAttribute("markerWidth", "6");
     marker.setAttribute("markerHeight", "6");
     marker.setAttribute("orient", "auto-start-reverse");
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", "M 0 1 L 10 5 L 0 9 z");
+    path.setAttribute("d", "M 1 1.5 L 9 5 L 1 8.5 z");
     path.setAttribute("fill", color);
     marker.appendChild(path);
     defs.appendChild(marker);
@@ -250,31 +432,37 @@
       spec = parseEditorSpec();
     } catch (err) {
       $("wf-feedback").textContent = err instanceof SyntaxError ? "JSON Error" : err.message;
-      document.querySelectorAll(".editor-toolbar [id^=add-], #auto-layout-btn").forEach(b => { b.disabled = true; });
+      $("json-errors").textContent = $("wf-feedback").textContent;
+      document.querySelectorAll(".studio-toolrail [id^=add-], #auto-layout-btn").forEach((b) => { b.disabled = true; });
       $("delete-node-btn").classList.add("hidden");
-      $("wf-feedback").className = "pill pill-err";
       return;
     }
 
-    document.querySelectorAll(".editor-toolbar [id^=add-], #auto-layout-btn").forEach(b => { b.disabled = false; });
+    document.querySelectorAll(".studio-toolrail [id^=add-], #auto-layout-btn").forEach((b) => { b.disabled = false; });
     const nodes = spec.nodes;
+    const nodeErrors = lintSpecNodes(spec);
+    const errCount = Object.keys(nodeErrors).length;
+    $("json-errors").textContent = errCount ? errCount + " node issue(s)" : "Schema ok";
+
     const autoPos = computeAutoLayout(spec);
     nodes.forEach((n) => {
       if (!state.positions[n.id]) state.positions[n.id] = autoPos[n.id];
     });
 
-    const vbW = Math.round(Math.max(490, ...nodes.map(n => state.positions[n.id].x + 208)) / state.zoom);
-    const vbH = Math.round(Math.max(238, ...nodes.map(n => state.positions[n.id].y + 106)) / state.zoom);
-    svg.setAttribute("viewBox", "0 0 " + vbW + " " + vbH);
-    addArrowMarker(svg, "dag-arrow", "#3b82f6");
+    const maxX = Math.max(620, ...nodes.map((n) => state.positions[n.id].x + 220));
+    const maxY = Math.max(300, ...nodes.map((n) => state.positions[n.id].y + 110));
+    const vbW = Math.round(maxX / state.zoom);
+    const vbH = Math.round(maxY / state.zoom);
+    svg.setAttribute("viewBox", [state.pan.x, state.pan.y, vbW, vbH].join(" "));
+    $("canvas-coords").textContent = Math.round(state.zoom * 100) + "%";
+    addArrowMarker(svg, "dag-arrow", "var(--node-edge)");
 
-    // Draw curved edges
     nodes.forEach((n) => {
       (n.depends_on || []).forEach((p) => {
         const a = state.positions[p];
         const b = state.positions[n.id];
         if (!a || !b) return;
-        const x1 = a.x + 168;
+        const x1 = a.x + 178;
         const y1 = a.y + 32;
         const x2 = b.x;
         const y2 = b.y + 32;
@@ -282,8 +470,8 @@
         const path = document.createElementNS(SVG_NS, "path");
         path.setAttribute("d", "M " + x1 + " " + y1 + " C " + cx + " " + y1 + ", " + cx + " " + y2 + ", " + x2 + " " + y2);
         path.setAttribute("fill", "none");
-        path.setAttribute("stroke", "#3b82f6");
-        path.setAttribute("stroke-width", "2");
+        path.setAttribute("stroke", "var(--node-edge)");
+        path.setAttribute("stroke-width", "1.6");
         path.setAttribute("marker-end", "url(#dag-arrow)");
         svg.appendChild(path);
         if (n.when && n.when !== "always") {
@@ -291,65 +479,96 @@
           lbl.setAttribute("x", String(cx));
           lbl.setAttribute("y", String((y1 + y2) / 2 - 6));
           lbl.setAttribute("text-anchor", "middle");
-          lbl.setAttribute("fill", "#f59e0b");
+          lbl.setAttribute("fill", "var(--warn)");
           lbl.setAttribute("font-size", "10");
+          lbl.setAttribute("font-family", "var(--font-mono)");
           lbl.textContent = n.when;
           svg.appendChild(lbl);
         }
       });
     });
 
-    // Draw nodes
     nodes.forEach((n) => {
       const pos = state.positions[n.id];
       const g = document.createElementNS(SVG_NS, "g");
       g.setAttribute("data-node-id", n.id);
-      g.setAttribute("cursor", "grab");
 
       const isSelected = state.selectedNodeId === n.id;
       const isOutput = spec.output === n.id;
-      let stroke = "#2a3b58";
-      if (isSelected) stroke = "#60a5fa";
-      else if (isOutput) stroke = "#10b981";
-      else if (n.kind === "approval") stroke = "#f59e0b";
+      const hasErr = Boolean(nodeErrors[n.id]);
+      const accent = hasErr ? "var(--err)" : (KIND_ACCENT[n.kind] || "var(--text-muted)");
+      const stroke = hasErr ? "var(--err)" : (isSelected ? "var(--accent)" : "var(--border-strong)");
 
       const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("class", "node-frame");
       rect.setAttribute("x", String(pos.x));
       rect.setAttribute("y", String(pos.y));
-      rect.setAttribute("width", "168");
+      rect.setAttribute("width", "178");
       rect.setAttribute("height", "64");
-      rect.setAttribute("rx", "9");
-      rect.setAttribute("fill", isSelected ? "#1e2e4a" : "#151f33");
+      rect.setAttribute("rx", "4");
+      rect.setAttribute("fill", isSelected ? "var(--node-selected-bg)" : "var(--node-bg)");
       rect.setAttribute("stroke", stroke);
-      rect.setAttribute("stroke-width", isSelected ? "2.5" : "1.8");
+      rect.setAttribute("stroke-width", isSelected || hasErr ? "1.8" : "1");
       g.appendChild(rect);
+
+      // Left kind stripe
+      const stripe = document.createElementNS(SVG_NS, "rect");
+      stripe.setAttribute("x", String(pos.x));
+      stripe.setAttribute("y", String(pos.y));
+      stripe.setAttribute("width", "3");
+      stripe.setAttribute("height", "64");
+      stripe.setAttribute("rx", "1");
+      stripe.setAttribute("fill", accent);
+      g.appendChild(stripe);
+
+      // Input/output port indicators
+      const portOut = document.createElementNS(SVG_NS, "circle");
+      portOut.setAttribute("cx", String(pos.x + 178));
+      portOut.setAttribute("cy", String(pos.y + 32));
+      portOut.setAttribute("r", "3");
+      portOut.setAttribute("fill", isOutput ? "var(--ok)" : "var(--border-strong)");
+      g.appendChild(portOut);
+      if (n.depends_on && n.depends_on.length) {
+        const portIn = document.createElementNS(SVG_NS, "circle");
+        portIn.setAttribute("cx", String(pos.x));
+        portIn.setAttribute("cy", String(pos.y + 32));
+        portIn.setAttribute("r", "3");
+        portIn.setAttribute("fill", "var(--border-strong)");
+        g.appendChild(portIn);
+      }
 
       const title = document.createElementNS(SVG_NS, "text");
       title.setAttribute("x", String(pos.x + 11));
-      title.setAttribute("y", String(pos.y + 24));
-      title.setAttribute("fill", "#edf2f9");
-      title.setAttribute("font-size", "12");
+      title.setAttribute("y", String(pos.y + 22));
+      title.setAttribute("fill", "var(--text)");
+      title.setAttribute("font-size", "11.5");
       title.setAttribute("font-weight", "600");
+      title.setAttribute("font-family", "var(--font-mono)");
       title.textContent = n.id.length > 20 ? n.id.slice(0, 19) + "…" : n.id;
       g.appendChild(title);
 
       const sub = document.createElementNS(SVG_NS, "text");
       sub.setAttribute("x", String(pos.x + 11));
-      sub.setAttribute("y", String(pos.y + 42));
-      sub.setAttribute("fill", "#8fa3bf");
-      sub.setAttribute("font-size", "11");
-      const meta = n.kind === "approval" ? "approval (" + (n.mode || "closed") + ")" : n.kind;
-      sub.textContent = meta;
+      sub.setAttribute("y", String(pos.y + 39));
+      sub.setAttribute("fill", "var(--text-secondary)");
+      sub.setAttribute("font-size", "10.5");
+      sub.textContent = n.kind === "approval" ? "approval · " + (n.mode || "closed") : n.kind;
       g.appendChild(sub);
 
-      if (isOutput || (n.tools && n.tools.length)) {
-        const tag = document.createElementNS(SVG_NS, "text");
-        tag.setAttribute("x", String(pos.x + 11));
-        tag.setAttribute("y", String(pos.y + 56));
-        tag.setAttribute("fill", isOutput ? "#10b981" : "#60a5fa");
-        tag.setAttribute("font-size", "10");
-        tag.textContent = [n.tools && n.tools.length ? "tool:" + n.tools[0] : "", isOutput ? "OUTPUT" : ""].filter(Boolean).join(" • ");
-        g.appendChild(tag);
+      const tags = [];
+      if (hasErr) tags.push("ERR");
+      if (n.model_route) tags.push("gw:" + n.model_route);
+      if (n.tools && n.tools.length) tags.push("tool:" + n.tools[0]);
+      if (isOutput) tags.push("OUT");
+      if (tags.length) {
+        const meta = document.createElementNS(SVG_NS, "text");
+        meta.setAttribute("x", String(pos.x + 11));
+        meta.setAttribute("y", String(pos.y + 54));
+        meta.setAttribute("fill", hasErr ? "var(--err)" : (isOutput ? "var(--ok)" : "var(--accent)"));
+        meta.setAttribute("font-size", "9.5");
+        meta.setAttribute("font-family", "var(--font-mono)");
+        meta.textContent = tags.join(" · ").slice(0, 26);
+        g.appendChild(meta);
       }
 
       g.setAttribute("tabindex", "0");
@@ -360,23 +579,26 @@
         if (ev.key !== "Enter" && ev.key !== " ") return;
         ev.preventDefault();
         state.selectedNodeId = n.id;
+        openInspectorTab("node");
         renderDag();
         renderNodeInspector();
-        svg.querySelector('[aria-pressed="true"]').focus();
+        const focused = svg.querySelector('[aria-pressed="true"]');
+        if (focused) focused.focus();
       });
       g.addEventListener("pointerdown", (ev) => {
+        ev.stopPropagation();
         ev.preventDefault();
         state.selectedNodeId = n.id;
-        const scaleX = 1 / svg.getScreenCTM().a;
-        const scaleY = 1 / svg.getScreenCTM().d;
+        openInspectorTab("node");
+        const ctm = svg.getScreenCTM();
         state.dragging = {
           id: n.id,
           startX: ev.clientX,
           startY: ev.clientY,
           origX: pos.x,
           origY: pos.y,
-          scaleX,
-          scaleY,
+          scaleX: ctm ? 1 / ctm.a : 1,
+          scaleY: ctm ? 1 / ctm.d : 1,
         };
         renderDag();
         renderNodeInspector();
@@ -386,20 +608,57 @@
     });
 
     $("wf-feedback").textContent = nodes.length + " nodes";
-    $("wf-feedback").className = "pill pill-muted";
   }
 
-  window.addEventListener("pointermove", (ev) => {
-    if (!state.dragging) return;
-    const d = state.dragging;
-    const nx = Math.max(10, Math.round(d.origX + (ev.clientX - d.startX) * d.scaleX));
-    const ny = Math.max(10, Math.round(d.origY + (ev.clientY - d.startY) * d.scaleY));
-    state.positions[d.id] = { x: nx, y: ny };
+  $("dag-canvas").addEventListener("pointerdown", (ev) => {
+    if (ev.target !== $("dag-canvas")) return;
+    const ctm = $("dag-canvas").getScreenCTM();
+    state.panning = {
+      startX: ev.clientX,
+      startY: ev.clientY,
+      origX: state.pan.x,
+      origY: state.pan.y,
+      scaleX: ctm ? 1 / ctm.a : 1,
+      scaleY: ctm ? 1 / ctm.d : 1,
+    };
+  });
+
+  $("dag-canvas").addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const step = ev.deltaY > 0 ? -0.1 : 0.1;
+    state.zoom = Math.max(0.55, Math.min(1.8, +(state.zoom + step).toFixed(2)));
     renderDag();
+  }, { passive: false });
+
+  window.addEventListener("pointermove", (ev) => {
+    if (state.dragging) {
+      const d = state.dragging;
+      const nx = Math.max(10, Math.round(d.origX + (ev.clientX - d.startX) * d.scaleX));
+      const ny = Math.max(10, Math.round(d.origY + (ev.clientY - d.startY) * d.scaleY));
+      state.positions[d.id] = { x: nx, y: ny };
+      renderDag();
+    } else if (state.panning) {
+      const p = state.panning;
+      state.pan.x = Math.round(p.origX - (ev.clientX - p.startX) * p.scaleX);
+      state.pan.y = Math.round(p.origY - (ev.clientY - p.startY) * p.scaleY);
+      renderDag();
+    }
   });
 
   for (const event of ["pointerup", "pointercancel", "blur"]) {
-    window.addEventListener(event, () => { state.dragging = null; });
+    window.addEventListener(event, () => {
+      state.dragging = null;
+      state.panning = null;
+    });
+  }
+
+  function openInspectorTab(name) {
+    document.querySelectorAll(".itab").forEach((b) => {
+      const active = b.dataset.itab === name;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    document.querySelectorAll(".itab-pane").forEach((p) => p.classList.toggle("active", p.id === "itab-" + name));
   }
 
   function renderNodeInspector() {
@@ -413,12 +672,19 @@
     if (!node) {
       delBtn.classList.add("hidden");
       const p = document.createElement("p");
-      p.className = "muted";
-      p.textContent = "Click a node on the canvas to inspect and edit its fields.";
+      p.className = "muted small";
+      p.textContent = "Select a node on the canvas to edit its properties.";
       container.appendChild(p);
       return;
     }
     delBtn.classList.remove("hidden");
+    const nodeErr = lintSpecNodes(spec)[node.id];
+    if (nodeErr) {
+      const warn = document.createElement("div");
+      warn.className = "notice-strip";
+      warn.textContent = "Validation issue: " + nodeErr;
+      container.appendChild(warn);
+    }
 
     function addField(labelText, inputEl) {
       const grp = document.createElement("div");
@@ -430,18 +696,18 @@
         inputEl.id = "node-field-" + container.children.length;
         lbl.htmlFor = inputEl.id;
       }
-      grp.appendChild(lbl);
-      grp.appendChild(inputEl);
+      grp.append(lbl, inputEl);
       container.appendChild(grp);
     }
 
     const idIn = document.createElement("input");
     idIn.type = "text";
+    idIn.className = "mono";
     idIn.value = node.id;
     idIn.addEventListener("change", () => {
       const nextId = idIn.value.trim();
       if (nextId === node.id) return;
-      if (!nextId || nodes.some(n => n.id === nextId)) {
+      if (!nextId || nodes.some((n) => n.id === nextId)) {
         idIn.value = node.id;
         toast("Choose a unique, nonempty node ID.", "err");
         return;
@@ -462,7 +728,7 @@
     addField("Node ID", idIn);
 
     const outWrap = document.createElement("label");
-    outWrap.className = "toggle-wrap";
+    outWrap.className = "check-inline";
     const outCheck = document.createElement("input");
     outCheck.type = "checkbox";
     outCheck.checked = spec.output === node.id;
@@ -470,8 +736,7 @@
       spec.output = node.id;
       writeEditorSpec(spec);
     });
-    outWrap.appendChild(outCheck);
-    outWrap.appendChild(document.createTextNode("Set as workflow output node"));
+    outWrap.append(outCheck, document.createTextNode("Workflow output node"));
     container.appendChild(outWrap);
 
     const whenSel = document.createElement("select");
@@ -489,12 +754,11 @@
     });
     addField("Condition (when)", whenSel);
 
-    // Dependencies checkboxes
     const depBox = document.createElement("div");
     depBox.className = "dep-list";
     nodes.filter((o) => o.id !== node.id).forEach((other) => {
       const lbl = document.createElement("label");
-      lbl.className = "toggle-wrap";
+      lbl.className = "check-inline";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = (node.depends_on || []).includes(other.id);
@@ -506,8 +770,7 @@
         if (!node.depends_on.length) delete node.depends_on;
         writeEditorSpec(spec);
       });
-      lbl.appendChild(cb);
-      lbl.appendChild(document.createTextNode(other.id));
+      lbl.append(cb, document.createTextNode(other.id));
       depBox.appendChild(lbl);
     });
     addField("Depends On", depBox);
@@ -524,7 +787,8 @@
 
       const toolIn = document.createElement("input");
       toolIn.type = "text";
-      toolIn.placeholder = "read_notes, mark_review, publish_report, mcp_*";
+      toolIn.className = "mono";
+      toolIn.placeholder = "e.g. read_notes, publish_report";
       toolIn.value = (node.tools && node.tools[0]) || "";
       toolIn.addEventListener("change", () => {
         const val = toolIn.value.trim();
@@ -552,7 +816,8 @@
 
       const routeIn = document.createElement("input");
       routeIn.type = "text";
-      routeIn.placeholder = "Optional gateway route (e.g. free-review)";
+      routeIn.className = "mono";
+      routeIn.placeholder = "e.g. free-review";
       routeIn.value = node.model_route || "";
       routeIn.addEventListener("change", () => {
         const val = routeIn.value.trim();
@@ -594,6 +859,7 @@
 
       const actIn = document.createElement("input");
       actIn.type = "text";
+      actIn.className = "mono";
       actIn.value = node.action || "";
       actIn.placeholder = "publish_report";
       actIn.addEventListener("change", () => {
@@ -627,6 +893,7 @@
     } else if (node.kind === "fan_out") {
       const maxIn = document.createElement("input");
       maxIn.type = "number";
+      maxIn.className = "mono";
       maxIn.min = "1";
       maxIn.max = "64";
       maxIn.value = String(node.max_items || 16);
@@ -635,63 +902,185 @@
     }
   }
 
+  function renderStudioTemplatesList() {
+    const box = $("studio-templates-list");
+    box.textContent = "";
+    TEMPLATE_META.forEach((tpl) => {
+      const row = document.createElement("div");
+      row.className = "ledger-row";
+      const meta = document.createElement("div");
+      meta.className = "ledger-meta";
+      const t = document.createElement("span");
+      t.className = "ledger-title";
+      t.textContent = tpl.name;
+      const s = document.createElement("span");
+      s.className = "ledger-sub";
+      s.textContent = tpl.desc;
+      meta.append(t, s);
+      const btn = document.createElement("button");
+      btn.className = "btn btn-xs";
+      btn.type = "button";
+      btn.textContent = "Load";
+      btn.addEventListener("click", () => {
+        $("wf-template").value = tpl.key;
+        $("wf-id").value = tpl.id;
+        loadTemplate(tpl.key);
+        openInspectorTab("node");
+        toast("Loaded template: " + tpl.name, "ok");
+      });
+      row.append(meta, btn);
+      box.appendChild(row);
+    });
+  }
+
   function renderRunMiniDag(spec, steps) {
     const svg = $("run-dag-canvas");
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     if (!spec || !Array.isArray(spec.nodes)) return;
-    const statusById = Object.create(null);
-    (steps || []).forEach((s) => { statusById[s.node_id] = s.status; });
+    const stepById = Object.create(null);
+    (steps || []).forEach((s) => { stepById[s.node_id] = s; });
     const pos = computeAutoLayout(spec);
-    const width = Math.max(390, ...Object.values(pos).map(p => p.x * 0.72 + 150));
-    const height = Math.max(150, ...Object.values(pos).map(p => p.y * 0.55 + 68));
+    const minX = Math.min(...Object.values(pos).map((p) => p.x));
+    const minY = Math.min(...Object.values(pos).map((p) => p.y));
+    const coords = Object.create(null);
+    Object.entries(pos).forEach(([id, p]) => {
+      coords[id] = { x: Math.round((p.x - minX) * 0.84) + 12, y: Math.round((p.y - minY) * 0.56) + 14 };
+    });
+    const width = Math.max(540, ...Object.values(coords).map((p) => p.x + 162));
+    const height = Math.max(126, ...Object.values(coords).map((p) => p.y + 62));
     svg.setAttribute("viewBox", [0, 0, width, height].join(" "));
-    addArrowMarker(svg, "mini-arrow", "#64748b");
+    svg.setAttribute("preserveAspectRatio", "xMinYMid meet");
+    addArrowMarker(svg, "mini-arrow", "var(--node-edge)");
+
     spec.nodes.forEach((n) => {
       (n.depends_on || []).forEach((p) => {
-        if (!pos[p] || !pos[n.id]) return;
-        const line = document.createElementNS(SVG_NS, "line");
-        line.setAttribute("x1", String(pos[p].x * 0.72 + 108));
-        line.setAttribute("y1", String(pos[p].y * 0.55 + 22));
-        line.setAttribute("x2", String(pos[n.id].x * 0.72));
-        line.setAttribute("y2", String(pos[n.id].y * 0.55 + 22));
-        line.setAttribute("stroke", "#475569");
-        line.setAttribute("stroke-width", "1.5");
-        line.setAttribute("marker-end", "url(#mini-arrow)");
-        svg.appendChild(line);
+        if (!coords[p] || !coords[n.id]) return;
+        const x1 = coords[p].x + 142;
+        const y1 = coords[p].y + 23;
+        const x2 = coords[n.id].x;
+        const y2 = coords[n.id].y + 23;
+        const cx = (x1 + x2) / 2;
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", "M " + x1 + " " + y1 + " C " + cx + " " + y1 + ", " + cx + " " + y2 + ", " + x2 + " " + y2);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", "var(--node-edge)");
+        path.setAttribute("stroke-width", "1.4");
+        path.setAttribute("marker-end", "url(#mini-arrow)");
+        svg.appendChild(path);
       });
     });
+
+    const colorMap = {
+      succeeded: "var(--ok)",
+      failed: "var(--err)",
+      waiting_approval: "var(--warn)",
+      claimed: "var(--accent)",
+      skipped: "var(--text-muted)",
+    };
+
     spec.nodes.forEach((n) => {
-      const st = statusById[n.id] || "pending";
-      const colors = { succeeded: "#10b981", failed: "#ef4444", waiting_approval: "#f59e0b", claimed: "#3b82f6", skipped: "#64748b" };
-      const stroke = colors[st] || "#334155";
-      const x = Math.round(pos[n.id].x * 0.72);
-      const y = Math.round(pos[n.id].y * 0.55);
+      const step = stepById[n.id];
+      const st = step ? step.status : "pending";
+      const stripeColor = colorMap[st] || "var(--border-strong)";
+      const isFocused = state.selectedRunNodeId === n.id;
+      const x = coords[n.id].x;
+      const y = coords[n.id].y;
+
+      const g = document.createElementNS(SVG_NS, "g");
+      g.setAttribute("role", "button");
+      g.setAttribute("tabindex", "0");
+      g.setAttribute("aria-label", "Inspect step " + n.id + " (" + st + ")");
+      g.setAttribute("aria-pressed", String(isFocused));
+
       const rect = document.createElementNS(SVG_NS, "rect");
       rect.setAttribute("x", String(x));
       rect.setAttribute("y", String(y));
-      rect.setAttribute("width", "108");
-      rect.setAttribute("height", "44");
-      rect.setAttribute("rx", "7");
-      rect.setAttribute("fill", "#141d2e");
-      rect.setAttribute("stroke", stroke);
-      rect.setAttribute("stroke-width", "2");
-      svg.appendChild(rect);
+      rect.setAttribute("width", "142");
+      rect.setAttribute("height", "46");
+      rect.setAttribute("rx", "4");
+      rect.setAttribute("fill", isFocused ? "var(--node-selected-bg)" : "var(--node-bg)");
+      rect.setAttribute("stroke", isFocused ? "var(--accent)" : "var(--border-strong)");
+      rect.setAttribute("stroke-width", isFocused ? "2" : "1");
+      g.appendChild(rect);
+
+      const stripe = document.createElementNS(SVG_NS, "rect");
+      stripe.setAttribute("x", String(x));
+      stripe.setAttribute("y", String(y));
+      stripe.setAttribute("width", "3");
+      stripe.setAttribute("height", "46");
+      stripe.setAttribute("fill", stripeColor);
+      g.appendChild(stripe);
+
       const t1 = document.createElementNS(SVG_NS, "text");
-      t1.setAttribute("x", String(x + 7));
-      t1.setAttribute("y", String(y + 18));
-      t1.setAttribute("fill", "#edf2f9");
+      t1.setAttribute("x", String(x + 10));
+      t1.setAttribute("y", String(y + 19));
+      t1.setAttribute("fill", "var(--text)");
       t1.setAttribute("font-size", "10");
       t1.setAttribute("font-weight", "600");
-      t1.textContent = n.id.length > 17 ? n.id.slice(0, 16) + "…" : n.id;
-      svg.appendChild(t1);
+      t1.setAttribute("font-family", "var(--font-mono)");
+      t1.textContent = n.id.length > 20 ? n.id.slice(0, 19) + "…" : n.id;
+      g.appendChild(t1);
+
       const t2 = document.createElementNS(SVG_NS, "text");
-      t2.setAttribute("x", String(x + 7));
+      t2.setAttribute("x", String(x + 10));
       t2.setAttribute("y", String(y + 34));
-      t2.setAttribute("fill", stroke);
-      t2.setAttribute("font-size", "9");
+      t2.setAttribute("fill", stripeColor);
+      t2.setAttribute("font-size", "9.5");
       t2.textContent = st;
-      svg.appendChild(t2);
+      g.appendChild(t2);
+
+      const selectStep = () => {
+        state.selectedRunNodeId = state.selectedRunNodeId === n.id ? null : n.id;
+        renderRunMiniDag(spec, steps);
+        renderSelectedStepBanner();
+        renderRunSubpanel();
+      };
+      g.addEventListener("click", selectStep);
+      g.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectStep();
+        }
+      });
+      svg.appendChild(g);
     });
+  }
+
+  function renderSelectedStepBanner() {
+    const bar = $("selected-step-banner");
+    const d = state.selectedRunData;
+    if (!d || !state.selectedRunNodeId) {
+      bar.classList.add("hidden");
+      bar.textContent = "";
+      return;
+    }
+    const step = d.steps.find((s) => s.node_id === state.selectedRunNodeId);
+    bar.classList.remove("hidden");
+    bar.replaceChildren();
+    const info = document.createElement("div");
+    info.className = "toolbar";
+    const idEl = document.createElement("strong");
+    idEl.className = "mono";
+    idEl.textContent = state.selectedRunNodeId;
+    info.append(idEl, statusIndicator(step ? step.status : "pending"));
+    if (step && step.error_code) info.appendChild(tagInline(step.error_code, "err"));
+    if (step && step.result && step.result.findings && step.result.findings.length) {
+      const fTxt = document.createElement("span");
+      fTxt.className = "mono small muted";
+      fTxt.textContent = step.result.findings.map((f) => f.term + ":" + (f.present ? "yes" : "no")).join(" · ");
+      info.appendChild(fTxt);
+    }
+    const clearBtn = document.createElement("button");
+    clearBtn.className = "btn btn-xs";
+    clearBtn.type = "button";
+    clearBtn.textContent = "Clear node filter";
+    clearBtn.addEventListener("click", () => {
+      state.selectedRunNodeId = null;
+      renderRunMiniDag(d.spec, d.steps);
+      renderSelectedStepBanner();
+      renderRunSubpanel();
+    });
+    bar.append(info, clearBtn);
   }
 
   function renderRunSubpanel() {
@@ -699,41 +1088,73 @@
     box.textContent = "";
     const d = state.selectedRunData;
     if (!d) {
-      box.textContent = "Select a run to inspect steps, events, tools, checkpoints, replay diffs, and traces.";
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "Select a run to inspect attempts, diagnosis, trace waterfall, checkpoints, and offline replay.";
+      box.appendChild(empty);
       return;
     }
     const tab = state.selectedSubtab;
+    const focusNode = state.selectedRunNodeId;
+
     if (tab === "steps") {
       const attempts = d.steps.flatMap((step) => step.attempts.length
         ? step.attempts.map((attempt, index) => ({ step, attempt, index }))
         : [{ step }]);
       attempts.sort((a, b) => (a.attempt?.started_at ?? Infinity) - (b.attempt?.started_at ?? Infinity));
-      attempts.forEach(({ step, attempt, index }) => {
-        const row = document.createElement("div");
-        row.className = "row-item attempt";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const title = document.createElement("span");
-        title.className = "row-title";
-        title.textContent = step.node_id + (index ? " · attempt " + (index + 1) : "");
-        const sub = document.createElement("span");
-        sub.className = "row-sub";
-        if (attempt) {
-          const duration = attempt.finished_at == null ? "in progress" : (attempt.finished_at - attempt.started_at) + " ms";
-          const time = new Date(attempt.started_at).toISOString().slice(11, 23);
-          sub.textContent = [time + " UTC", duration, "fence " + attempt.fence,
-            "model calls " + attempt.model_calls, "tools " + attempt.tool_calls, attempt.error_code].filter(Boolean).join("  ·  ");
-        } else {
-          sub.textContent = step.error_code || "No local attempt recorded";
-        }
-        meta.append(title, sub);
-        row.append(meta, statusPill(attempt?.status ?? step.status));
-        box.append(row);
+
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "data-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["Node", "Status", "Started (UTC)", "Duration", "Fence", "Calls / Tools", "Error"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        hr.appendChild(th);
       });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      attempts.forEach(({ step, attempt, index }) => {
+        const tr = document.createElement("tr");
+        tr.className = "attempt" + (focusNode === step.node_id ? " row-highlighted" : "");
+        const tdNode = document.createElement("td");
+        tdNode.className = "mono";
+        tdNode.textContent = step.node_id + (index ? " #" + (index + 1) : "");
+        const tdStatus = document.createElement("td");
+        tdStatus.appendChild(statusIndicator(attempt?.status ?? step.status));
+        const tdStart = document.createElement("td");
+        tdStart.className = "mono muted";
+        tdStart.textContent = attempt ? new Date(attempt.started_at).toISOString().slice(11, 23) : "—";
+        const tdDur = document.createElement("td");
+        tdDur.className = "mono";
+        tdDur.textContent = attempt ? (attempt.finished_at == null ? "running" : (attempt.finished_at - attempt.started_at) + " ms") : "—";
+        const tdFence = document.createElement("td");
+        tdFence.className = "mono muted";
+        tdFence.textContent = attempt ? "fence " + attempt.fence : "—";
+        const tdCalls = document.createElement("td");
+        tdCalls.className = "mono muted";
+        tdCalls.textContent = attempt ? (attempt.model_calls + "m / " + attempt.tool_calls + "t") : "—";
+        const tdErr = document.createElement("td");
+        tdErr.className = "mono";
+        const errCode = attempt ? attempt.error_code : step.error_code;
+        if (errCode) tdErr.appendChild(tagInline(errCode, "err"));
+        else tdErr.textContent = "—";
+        tr.append(tdNode, tdStatus, tdStart, tdDur, tdFence, tdCalls, tdErr);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
     } else if (tab === "diagnosis") {
       const diag = state.lastDiagnosis && state.lastDiagnosis.run_id === state.selectedRunId ? state.lastDiagnosis : null;
       if (!diag) {
-        box.textContent = "Loading run diagnosis…";
+        const msg = document.createElement("div");
+        msg.className = "empty-inline";
+        msg.textContent = "Loading run diagnosis…";
+        box.appendChild(msg);
         api("GET", "/api/v1/runs/" + state.selectedRunId + "/diagnosis").then((res) => {
           state.lastDiagnosis = res;
           if (state.selectedSubtab === "diagnosis" && state.selectedRunId === res.run_id) renderRunSubpanel();
@@ -742,22 +1163,24 @@
         });
         return;
       }
-      const card = document.createElement("div");
-      card.className = "diag-card";
+      const banner = document.createElement("div");
+      banner.className = "diag-banner";
       const head = document.createElement("div");
       head.className = "toolbar";
-      head.appendChild(statusPill(diag.outcome));
-      const cat = document.createElement("span");
-      cat.className = "pill pill-muted";
-      cat.textContent = diag.root_cause_category;
-      head.appendChild(cat);
+      head.append(statusIndicator(diag.outcome), tagInline(diag.root_cause_category, diag.outcome === "failed" ? "err" : ""));
       if (diag.recommended_fork_checkpoint_id) {
         const forkBtn = document.createElement("button");
-        forkBtn.className = "btn btn-primary btn-sm";
+        forkBtn.className = "btn btn-primary btn-xs";
+        forkBtn.type = "button";
         forkBtn.textContent = "Fork Safe Checkpoint";
         forkBtn.addEventListener("click", async () => {
+          const ok = await confirmAction(
+            "Fork from safe checkpoint?",
+            "Starts a new live run from checkpoint " + diag.recommended_fork_checkpoint_id.slice(0, 12) + ". Remaining steps may run tools and request fresh approvals.",
+            "Fork Run"
+          );
+          if (!ok) return;
           try {
-            if (!window.confirm("Start a live run from recommended checkpoint " + diag.recommended_fork_checkpoint_id.slice(0, 10) + "?")) return;
             const forked = await api("POST", "/api/v1/checkpoints/" + diag.recommended_fork_checkpoint_id + "/fork", undefined, { "Idempotency-Key": randomKey("fork") });
             toast("Forked run " + forked.id.slice(0, 8), "ok");
             await showRun(forked.id);
@@ -767,19 +1190,25 @@
       }
       const sum = document.createElement("p");
       sum.textContent = diag.summary;
-      const stats = document.createElement("div");
-      stats.className = "stat-strip";
+      const metrics = document.createElement("div");
+      metrics.className = "inline-metrics";
       [
-        "Duration: " + diag.total_duration_ms + "ms",
-        "Attempts: " + diag.total_attempts,
-        "Retries: " + diag.retried_steps,
-        "Model calls: " + diag.total_model_calls,
-        "Tool calls: " + diag.total_tool_calls,
-      ].forEach((txt) => {
-        const chip = document.createElement("span");
-        chip.className = "stat-chip";
-        chip.textContent = txt;
-        stats.appendChild(chip);
+        ["Duration", diag.total_duration_ms + " ms"],
+        ["Attempts", String(diag.total_attempts)],
+        ["Retries", String(diag.retried_steps)],
+        ["Model calls", String(diag.total_model_calls)],
+        ["Tool calls", String(diag.total_tool_calls)],
+      ].forEach(([k, v]) => {
+        const kv = document.createElement("div");
+        kv.className = "metric-kv";
+        const kEl = document.createElement("span");
+        kEl.className = "metric-k";
+        kEl.textContent = k;
+        const vEl = document.createElement("span");
+        vEl.className = "metric-v";
+        vEl.textContent = v;
+        kv.append(kEl, vEl);
+        metrics.appendChild(kv);
       });
       const ul = document.createElement("ul");
       ul.className = "diag-list";
@@ -788,16 +1217,16 @@
         li.textContent = stepTxt;
         ul.appendChild(li);
       });
-      card.append(head, sum, stats, ul);
-      box.appendChild(card);
+      banner.append(head, sum, metrics, ul);
+      box.appendChild(banner);
 
       const wrap = document.createElement("div");
       wrap.className = "table-wrap";
       const tbl = document.createElement("table");
-      tbl.className = "diff-table";
+      tbl.className = "data-table";
       const thead = document.createElement("thead");
       const hr = document.createElement("tr");
-      ["Node", "Kind", "Status", "Attempts", "Time", "Error"].forEach((h) => {
+      ["Node", "Kind", "Status", "Attempts", "Duration", "Error"].forEach((h) => {
         const th = document.createElement("th");
         th.textContent = h;
         hr.appendChild(th);
@@ -807,100 +1236,144 @@
       const tbody = document.createElement("tbody");
       diag.node_timeline.forEach((nd) => {
         const tr = document.createElement("tr");
-        [nd.node_id, nd.kind, nd.status, String(nd.attempts), nd.duration_ms + "ms", nd.error_code || "-"].forEach((val) => {
-          const td = document.createElement("td");
-          td.textContent = val;
-          tr.appendChild(td);
-        });
+        if (focusNode === nd.node_id) tr.className = "row-highlighted";
+        const td1 = document.createElement("td");
+        td1.className = "mono";
+        td1.textContent = nd.node_id;
+        const td2 = document.createElement("td");
+        td2.className = "muted";
+        td2.textContent = nd.kind;
+        const td3 = document.createElement("td");
+        td3.appendChild(statusIndicator(nd.status));
+        const td4 = document.createElement("td");
+        td4.className = "mono";
+        td4.textContent = String(nd.attempts);
+        const td5 = document.createElement("td");
+        td5.className = "mono";
+        td5.textContent = nd.duration_ms + " ms";
+        const td6 = document.createElement("td");
+        td6.className = "mono";
+        if (nd.error_code) td6.appendChild(tagInline(nd.error_code, "err"));
+        else td6.textContent = "—";
+        tr.append(td1, td2, td3, td4, td5, td6);
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
       wrap.appendChild(tbl);
       box.appendChild(wrap);
-    } else if (tab === "events") {
-      d.events.forEach((ev) => {
-        const row = document.createElement("div");
-        row.className = "row-item";
-        row.textContent = "#" + ev.run_seq + " " + ev.type + (ev.node_id ? " (" + ev.node_id + ")" : "") + " — " + ev.timestamp;
-        box.appendChild(row);
-      });
-    } else if (tab === "tools") {
-      if (!d.tools.length) {
-        box.textContent = "No tool operations recorded for this run.";
+    } else if (tab === "waterfall") {
+      const spans = d.traces || [];
+      if (!spans.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-inline";
+        empty.textContent = "No trace spans recorded for this run.";
+        box.appendChild(empty);
         return;
       }
-      d.tools.forEach((op) => {
+      const wrap = document.createElement("div");
+      wrap.className = "waterfall-wrap";
+      const minT = Math.min.apply(null, spans.map((s) => s.started_at));
+      const maxT = Math.max.apply(null, spans.map((s) => s.ended_at));
+      const total = Math.max(1, maxT - minT);
+      spans.forEach((sp) => {
         const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = op.tool + " @ " + op.node_id + " (fence " + op.fence + ")";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = "op=" + op.operation_id.slice(0, 12) + (op.reason ? " • " + op.reason : "");
-        meta.appendChild(t);
-        meta.appendChild(s);
-        row.appendChild(meta);
-        row.appendChild(statusPill(op.state));
-        box.appendChild(row);
+        row.className = "waterfall-row" + (focusNode && sp.node_id === focusNode ? " row-highlighted" : "");
+        const lbl = document.createElement("span");
+        lbl.className = "waterfall-label mono";
+        const spanLabel = sp.name.startsWith(sp.kind + ":") ? sp.name : "[" + sp.kind + "] " + sp.name;
+        lbl.title = spanLabel;
+        lbl.textContent = spanLabel;
+        const track = document.createElementNS(SVG_NS, "svg");
+        track.setAttribute("viewBox", "0 0 100 12");
+        track.setAttribute("preserveAspectRatio", "none");
+        track.setAttribute("class", "waterfall-track");
+        const bar = document.createElementNS(SVG_NS, "rect");
+        const leftPct = Math.round(((sp.started_at - minT) / total) * 100);
+        const widthPct = Math.max(2, Math.round((Math.max(1, sp.duration_ms) / total) * 100));
+        bar.setAttribute("x", String(leftPct));
+        bar.setAttribute("y", "2");
+        bar.setAttribute("width", String(Math.min(100 - leftPct, widthPct)));
+        bar.setAttribute("height", "8");
+        bar.setAttribute("fill", sp.status === "error" ? "var(--err)" : "var(--accent)");
+        track.appendChild(bar);
+        const dur = document.createElement("span");
+        dur.className = "mono muted col-right";
+        dur.textContent = sp.duration_ms + " ms";
+        row.append(lbl, track, dur);
+        wrap.appendChild(row);
       });
+      box.appendChild(wrap);
     } else if (tab === "checkpoints") {
       if (!d.checkpoints.length) {
-        box.textContent = "No checkpoints captured yet.";
+        const empty = document.createElement("div");
+        empty.className = "empty-inline";
+        empty.textContent = "No checkpoints captured yet.";
+        box.appendChild(empty);
         return;
       }
+      const list = document.createElement("div");
+      list.className = "ledger-list";
       d.checkpoints.forEach((cp) => {
         const row = document.createElement("div");
-        row.className = "row-item";
+        row.className = "ledger-row";
         const meta = document.createElement("div");
-        meta.className = "row-meta";
+        meta.className = "ledger-meta";
         const t = document.createElement("span");
-        t.className = "row-title";
+        t.className = "ledger-title mono";
         t.textContent = "After " + cp.node_id + " (" + cp.status + ")";
         const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = "id=" + cp.id.slice(0, 12) + " • states=" + JSON.stringify(cp.step_states);
-        meta.appendChild(t);
-        meta.appendChild(s);
+        s.className = "ledger-sub mono";
+        s.textContent = "cp=" + cp.id.slice(0, 12) + " · " + JSON.stringify(cp.step_states);
+        meta.append(t, s);
         const btn = document.createElement("button");
-        btn.className = "btn btn-sm";
+        btn.className = "btn btn-xs";
+        btn.type = "button";
         btn.textContent = "Fork Run";
         btn.addEventListener("click", async () => {
+          const ok = await confirmAction(
+            "Fork live run from checkpoint?",
+            "Starts a live run from checkpoint " + cp.id.slice(0, 12) + ". Remaining steps may execute tools and request fresh approvals.",
+            "Fork Run"
+          );
+          if (!ok) return;
           try {
-            if (!window.confirm("Start a live run from this checkpoint? Remaining steps may execute tools and request approvals.")) return;
             const forked = await api("POST", "/api/v1/checkpoints/" + cp.id + "/fork", undefined, { "Idempotency-Key": randomKey("fork") });
             toast("Forked new run " + forked.id.slice(0, 8), "ok");
             await showRun(forked.id);
-          } catch (err) {
-            toast(err.message, "err");
-          }
+          } catch (err) { toast(err.message, "err"); }
         });
-        row.appendChild(meta);
-        row.appendChild(btn);
-        box.appendChild(row);
+        row.append(meta, btn);
+        list.appendChild(row);
       });
+      box.appendChild(list);
     } else if (tab === "replay") {
       if (!state.lastReplay || state.lastReplay.run_id !== state.selectedRunId) {
-        box.textContent = "Click 'Offline Replay' above to run a zero-side-effect deterministic replay.";
+        const empty = document.createElement("div");
+        empty.className = "empty-inline";
+        empty.textContent = "Click 'Offline Replay' above to run a zero-side-effect deterministic replay.";
+        box.appendChild(empty);
         return;
       }
       const rep = state.lastReplay;
-      const summary = document.createElement("div");
-      summary.className = "toolbar";
-      summary.appendChild(statusPill(rep.comparison));
+      const head = document.createElement("div");
+      head.className = "diag-banner";
+      const row = document.createElement("div");
+      row.className = "toolbar";
+      row.appendChild(statusIndicator(rep.comparison));
       const info = document.createElement("span");
-      info.className = "muted small";
-      info.textContent = "Steps replayed: " + rep.steps_replayed + " • Side effects suppressed: " + rep.side_effects_suppressed;
-      summary.appendChild(info);
-      box.appendChild(summary);
+      info.className = "mono small muted";
+      info.textContent = "steps_replayed=" + rep.steps_replayed + " · side_effects_suppressed=" + rep.side_effects_suppressed;
+      row.appendChild(info);
+      head.appendChild(row);
+      box.appendChild(head);
 
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
       const tbl = document.createElement("table");
-      tbl.className = "diff-table";
+      tbl.className = "data-table diff-table";
       const thead = document.createElement("thead");
       const hr = document.createElement("tr");
-      ["Node", "Recorded", "Replayed", "Match"].forEach((h) => {
+      ["Node", "Recorded", "Replayed", "Comparison"].forEach((h) => {
         const th = document.createElement("th");
         th.textContent = h;
         hr.appendChild(th);
@@ -910,51 +1383,95 @@
       const tbody = document.createElement("tbody");
       rep.diffs.forEach((df) => {
         const tr = document.createElement("tr");
-        [df.node_id, df.recorded_status || "-", df.replayed_status || "-", df.reason || (df.matched ? "MATCH" : "DIFF")].forEach((val) => {
+        [df.node_id, df.recorded_status || "—", df.replayed_status || "—", df.reason || (df.matched ? "MATCH" : "DIFF")].forEach((val, idx) => {
           const td = document.createElement("td");
+          if (idx === 0 || idx === 3) td.className = "mono";
           td.textContent = val;
           tr.appendChild(td);
         });
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
-      box.appendChild(tbl);
-    } else if (tab === "waterfall") {
-      const spans = d.traces || [];
-      if (!spans.length) {
-        box.textContent = "No trace spans recorded for this run.";
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
+    } else if (tab === "events") {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "data-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["Seq", "Event", "Node", "Timestamp"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      d.events.forEach((ev) => {
+        const tr = document.createElement("tr");
+        if (focusNode && ev.node_id === focusNode) tr.className = "row-highlighted";
+        ["#" + ev.run_seq, ev.type, ev.node_id || "—", ev.timestamp].forEach((v, i) => {
+          const td = document.createElement("td");
+          if (i !== 1) td.className = "mono muted";
+          else td.className = "mono";
+          td.textContent = v;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
+    } else if (tab === "tools") {
+      if (!d.tools.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-inline";
+        empty.textContent = "No tool operations recorded for this run.";
+        box.appendChild(empty);
         return;
       }
-      const minT = Math.min.apply(null, spans.map((s) => s.started_at));
-      const maxT = Math.max.apply(null, spans.map((s) => s.ended_at));
-      const total = Math.max(1, maxT - minT);
-      spans.forEach((sp) => {
-        const row = document.createElement("div");
-        row.className = "waterfall-row";
-        const lbl = document.createElement("span");
-        lbl.textContent = "[" + sp.kind + "] " + sp.name;
-        const track = document.createElementNS(SVG_NS, "svg");
-        track.setAttribute("viewBox", "0 0 100 14");
-        track.setAttribute("preserveAspectRatio", "none");
-        track.setAttribute("class", "waterfall-track");
-        const bar = document.createElementNS(SVG_NS, "rect");
-        const leftPct = Math.round(((sp.started_at - minT) / total) * 100);
-        const widthPct = Math.max(2, Math.round((Math.max(1, sp.duration_ms) / total) * 100));
-        bar.setAttribute("x", String(leftPct));
-        bar.setAttribute("y", "2");
-        bar.setAttribute("width", String(Math.min(100 - leftPct, widthPct)));
-        bar.setAttribute("height", "10");
-        bar.setAttribute("rx", "2");
-        bar.setAttribute("fill", sp.status === "error" ? "#ef4444" : "#3b82f6");
-        track.appendChild(bar);
-        const dur = document.createElement("span");
-        dur.className = "muted";
-        dur.textContent = sp.duration_ms + "ms";
-        row.appendChild(lbl);
-        row.appendChild(track);
-        row.appendChild(dur);
-        box.appendChild(row);
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "data-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["Tool", "Node", "Fence", "Operation", "State", "Reason"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        hr.appendChild(th);
       });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      d.tools.forEach((op) => {
+        const tr = document.createElement("tr");
+        if (focusNode === op.node_id) tr.className = "row-highlighted";
+        const td1 = document.createElement("td");
+        td1.className = "mono";
+        td1.textContent = op.tool;
+        const td2 = document.createElement("td");
+        td2.className = "mono";
+        td2.textContent = op.node_id;
+        const td3 = document.createElement("td");
+        td3.className = "mono muted";
+        td3.textContent = String(op.fence);
+        const td4 = document.createElement("td");
+        td4.className = "mono muted";
+        td4.textContent = op.operation_id.slice(0, 12);
+        const td5 = document.createElement("td");
+        td5.appendChild(statusIndicator(op.state));
+        const td6 = document.createElement("td");
+        td6.className = "mono muted";
+        td6.textContent = op.reason || "—";
+        tr.append(td1, td2, td3, td4, td5, td6);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
     }
   }
 
@@ -989,11 +1506,13 @@
       if (active && poll < 15) {
         runTimer = setTimeout(() => inspectRun(runId, poll + 1), 1000);
       } else if (poll) {
-        refreshRuns().catch(err => toast(err.message, "err"));
+        refreshRuns().catch((err) => toast(err.message, "err"));
       }
       state.selectedRunData = { run, steps, events, tools, checkpoints, traces, spec: wf.spec };
       $("selected-run-title").textContent = run.workflow_id + " (" + run.id.slice(0, 8) + ") — " + run.status;
+      $("selected-run-meta").textContent = "rev " + run.revision.slice(0, 12) + " · " + steps.length + " steps · " + checkpoints.length + " checkpoints · click node to focus";
       renderRunMiniDag(wf.spec, steps);
+      renderSelectedStepBanner();
       renderRunSubpanel();
     } catch (err) {
       toast(err.message, "err");
@@ -1022,21 +1541,21 @@
       });
 
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = w.workflow_id;
       const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = w.revision.slice(0, 12) + " • " + w.node_count + " nodes";
-      meta.appendChild(t);
-      meta.appendChild(s);
+      s.className = "ledger-sub mono";
+      s.textContent = w.revision.slice(0, 12) + " · " + w.node_count + " nodes";
+      meta.append(t, s);
       const actions = document.createElement("div");
       actions.className = "toolbar";
       const loadBtn = document.createElement("button");
-      loadBtn.className = "btn btn-sm";
+      loadBtn.className = "btn btn-xs";
+      loadBtn.type = "button";
       loadBtn.textContent = "Load";
       loadBtn.addEventListener("click", async () => {
         const full = await api("GET", "/api/v1/workflows/" + w.workflow_id + "/revisions/" + w.revision);
@@ -1044,10 +1563,12 @@
         state.positions = computeAutoLayout(full.spec);
         state.selectedNodeId = null;
         writeEditorSpec(full.spec);
+        openInspectorTab("node");
         toast("Loaded " + full.workflow_id, "ok");
       });
       const expBtn = document.createElement("button");
-      expBtn.className = "btn btn-sm";
+      expBtn.className = "btn btn-xs";
+      expBtn.type = "button";
       expBtn.textContent = "Export";
       expBtn.addEventListener("click", async () => {
         try {
@@ -1063,14 +1584,25 @@
         } catch (err) { toast(err.message, "err"); }
       });
       actions.append(loadBtn, expBtn);
-      row.appendChild(meta);
-      row.appendChild(actions);
+      row.append(meta, actions);
       list.appendChild(row);
     });
     [evalSel, schedSel].forEach((sel, i) => {
-      if (Array.from(sel.options).some(o => o.value === selected[i])) sel.value = selected[i];
+      if (Array.from(sel.options).some((o) => o.value === selected[i])) sel.value = selected[i];
     });
-    if (!wfs.length) list.textContent = "Publish a revision to reuse it here.";
+    if (!wfs.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "Publish a workflow revision to store it here.";
+      list.appendChild(empty);
+    }
+  }
+
+  async function runOfflineDemoNow() {
+    const rev = await api("POST", "/api/v1/workflows/release-review/revisions", TEMPLATES.release_review);
+    const run = await api("POST", "/api/v1/runs", { workflow_id: "release-review", revision: rev.revision }, { "Idempotency-Key": randomKey("demo") });
+    toast("Started offline demo run " + run.id.slice(0, 8), "ok");
+    await showRun(run.id);
   }
 
   async function refreshOverview() {
@@ -1079,39 +1611,65 @@
       api("GET", "/api/v1/tools"),
       api("GET", "/api/v1/runs?limit=10"),
     ]);
+    state.tools = tools;
     const pendingAppr = (metrics.approvals_by_status && metrics.approvals_by_status.pending) || 0;
     const badge = $("nav-approval-badge");
     badge.textContent = String(pendingAppr);
-    if (pendingAppr > 0) badge.classList.remove("hidden");
-    else badge.classList.add("hidden");
+    badge.classList.toggle("hidden", !pendingAppr);
+
+    const grid = $("metrics-grid");
+    grid.textContent = "";
+    const succeeded = (metrics.runs_by_status && metrics.runs_by_status.succeeded) || 0;
+    const failed = (metrics.runs_by_status && metrics.runs_by_status.failed) || 0;
+    const costLabel = metrics.model_charged_nanos === null
+      ? "unpriced"
+      : formatUsd(metrics.model_charged_nanos / 1e9);
+    const kpis = [
+      ["Total Runs", metrics.runs_total, succeeded + " ok · " + failed + " failed"],
+      ["Step Attempts", metrics.step_attempts_total, metrics.avg_step_duration_ms !== null ? "Avg " + metrics.avg_step_duration_ms + " ms" : "No timings yet"],
+      ["Tool Operations", metrics.tool_operations_total, ((metrics.tool_operations_by_state && metrics.tool_operations_by_state.succeeded) || 0) + " succeeded"],
+      ["Pending Approvals", pendingAppr, metrics.artifacts_total + " SHA-256 artifacts"],
+      ["Gateway Tokens", metrics.model_charged_tokens, "Est. cost " + costLabel],
+    ];
+    kpis.forEach(([title, val, sub]) => {
+      const cell = document.createElement("div");
+      cell.className = "kpi-cell";
+      const lbl = document.createElement("div");
+      lbl.className = "kpi-label";
+      lbl.textContent = title;
+      const v = document.createElement("div");
+      v.className = "kpi-val";
+      v.textContent = String(val);
+      const s = document.createElement("div");
+      s.className = "kpi-sub";
+      s.textContent = sub;
+      cell.append(lbl, v, s);
+      grid.appendChild(cell);
+    });
 
     const outcomes = $("outcomes");
     outcomes.replaceChildren();
     outcomes.classList.remove("hidden");
-    const heading = document.createElement("h3");
-    heading.textContent = "Run outcomes";
-    outcomes.append(heading);
     if (metrics.runs_total) {
       const strip = document.createElementNS(SVG_NS, "svg");
-      strip.setAttribute("viewBox", "0 0 100 1");
+      strip.setAttribute("viewBox", "0 0 100 2");
       strip.setAttribute("preserveAspectRatio", "none");
+      strip.setAttribute("class", "outcome-bar-svg");
       strip.setAttribute("aria-hidden", "true");
       const legend = document.createElement("div");
       legend.className = "toolbar";
+      const colorByKind = { ok: "var(--ok)", warn: "var(--warn)", err: "var(--err)", info: "var(--accent)", muted: "var(--text-muted)" };
       let offset = 0;
       Object.entries(metrics.runs_by_status).sort().forEach(([status, total]) => {
         if (!total) return;
-        const badge = statusPill(status);
-        badge.textContent += "  ·  " + total;
-        legend.append(badge);
+        legend.appendChild(statusIndicator(status, status + " · " + total));
         const chunk = document.createElementNS(SVG_NS, "rect");
-        chunk.setAttribute("class", badge.className);
-        chunk.setAttribute("fill", "currentColor");
+        chunk.setAttribute("fill", colorByKind[statusKind(status)]);
         chunk.setAttribute("x", String(offset));
-        const width = total / metrics.runs_total * 100;
+        const width = (total / metrics.runs_total) * 100;
         chunk.setAttribute("width", String(width));
-        chunk.setAttribute("height", "1");
-        strip.append(chunk);
+        chunk.setAttribute("height", "2");
+        strip.appendChild(chunk);
         offset += width;
       });
       outcomes.append(strip, legend);
@@ -1119,97 +1677,76 @@
       const msg = document.createElement("div");
       msg.className = "toolbar";
       const txt = document.createElement("span");
-      txt.textContent = "Ready for a first zero-credit run. Run the bundled offline checklist or open the studio.";
+      txt.className = "muted";
+      txt.textContent = "Workspace is empty. Execute the zero-credit offline checklist demo or open Workflow Studio.";
       const quickBtn = document.createElement("button");
       quickBtn.id = "quick-offline-demo";
-      quickBtn.className = "btn btn-primary btn-sm";
+      quickBtn.className = "btn btn-primary btn-xs";
+      quickBtn.type = "button";
       quickBtn.textContent = "Run Offline Demo Now";
       quickBtn.addEventListener("click", async () => {
         quickBtn.disabled = true;
-        try {
-          const rev = await api("POST", "/api/v1/workflows/release-review/revisions", TEMPLATES.release_review);
-          const run = await api("POST", "/api/v1/runs", { workflow_id: "release-review", revision: rev.revision }, { "Idempotency-Key": randomKey("demo") });
-          toast("Started offline demo run " + run.id.slice(0, 8), "ok");
-          await showRun(run.id);
-        } catch (err) { toast(err.message, "err"); }
+        try { await runOfflineDemoNow(); }
+        catch (err) { toast(err.message, "err"); }
         finally { quickBtn.disabled = false; }
       });
       msg.append(txt, quickBtn);
-      outcomes.append(msg);
+      outcomes.appendChild(msg);
     }
-
-    const grid = $("metrics-grid");
-    grid.textContent = "";
-    const kpis = [
-      ["Total Runs", metrics.runs_total, "Succeeded: " + ((metrics.runs_by_status && metrics.runs_by_status.succeeded) || 0)],
-      ["Step Attempts", metrics.step_attempts_total, "Avg: " + (metrics.avg_step_duration_ms !== null ? metrics.avg_step_duration_ms + "ms" : "n/a")],
-      ["Tool Operations", metrics.tool_operations_total, "Succeeded: " + ((metrics.tool_operations_by_state && metrics.tool_operations_by_state.succeeded) || 0)],
-      ["Pending Approvals", pendingAppr, "Artifacts: " + metrics.artifacts_total],
-      ["Evaluation Runs", metrics.eval_runs_total, "Model tokens: " + metrics.model_charged_tokens],
-    ];
-    kpis.forEach(([title, val, sub]) => {
-      const card = document.createElement("div");
-      card.className = "card";
-      const h = document.createElement("h3");
-      h.textContent = title;
-      const v = document.createElement("div");
-      v.className = "kpi-val";
-      v.textContent = String(val);
-      const s = document.createElement("div");
-      s.className = "kpi-sub";
-      s.textContent = sub;
-      card.appendChild(h);
-      card.appendChild(v);
-      card.appendChild(s);
-      grid.appendChild(card);
-    });
 
     $("tools-count").textContent = String(tools.length);
     const tList = $("tools-list");
     tList.textContent = "";
     tools.forEach((t) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const nm = document.createElement("span");
-      nm.className = "row-title";
+      nm.className = "ledger-title mono";
       nm.textContent = t.name;
       const sb = document.createElement("span");
-      sb.className = "row-sub";
-      sb.textContent = t.effect + " • " + t.digest.slice(0, 12);
-      meta.appendChild(nm);
-      meta.appendChild(sb);
-      row.appendChild(meta);
-      row.appendChild(statusPill(t.enabled ? "active" : "disabled"));
+      sb.className = "ledger-sub mono";
+      sb.textContent = t.effect + " · " + t.digest.slice(0, 12);
+      meta.append(nm, sb);
+      row.append(meta, statusIndicator(t.enabled ? "active" : "disabled"));
       tList.appendChild(row);
     });
 
     $("overview-runs-count").textContent = String(runs.length);
-    const rList = $("overview-runs-list");
-    rList.textContent = runs.length ? "" : "No runs yet.";
-    runs.forEach((r) => {
-      const row = document.createElement("div");
-      row.className = "row-item";
-      const meta = document.createElement("div");
-      meta.className = "row-meta";
-      const nm = document.createElement("span");
-      nm.className = "row-title";
-      nm.textContent = r.workflow_id;
-      const sb = document.createElement("span");
-      sb.className = "row-sub";
-      sb.textContent = r.id.slice(0, 12);
-      meta.appendChild(nm);
-      meta.appendChild(sb);
-      row.appendChild(meta);
-      row.appendChild(statusPill(r.status));
-      const inspect = document.createElement("button");
-      inspect.className = "btn btn-sm";
-      inspect.textContent = "Inspect";
-      inspect.addEventListener("click", () => showRun(r.id));
-      row.append(inspect);
-      rList.appendChild(row);
-    });
+    const tbody = $("overview-runs-list");
+    tbody.textContent = "";
+    if (!runs.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty-cell";
+      td.textContent = "No runs yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      runs.forEach((r) => {
+        const tr = document.createElement("tr");
+        const tdSt = document.createElement("td");
+        tdSt.appendChild(statusIndicator(r.status));
+        const tdWf = document.createElement("td");
+        tdWf.className = "mono";
+        tdWf.textContent = r.workflow_id;
+        const tdId = document.createElement("td");
+        tdId.className = "mono muted";
+        tdId.textContent = r.id.slice(0, 12);
+        const tdAct = document.createElement("td");
+        tdAct.className = "col-right";
+        const inspect = document.createElement("button");
+        inspect.className = "btn btn-xs";
+        inspect.type = "button";
+        inspect.textContent = "Inspect";
+        inspect.addEventListener("click", () => showRun(r.id));
+        tdAct.appendChild(inspect);
+        tr.append(tdSt, tdWf, tdId, tdAct);
+        tbody.appendChild(tr);
+      });
+    }
   }
 
   async function refreshRuns() {
@@ -1220,30 +1757,28 @@
     $("runs-count").textContent = String(filtered.length);
     const list = $("runs-list");
     list.textContent = "";
-    if (!filtered.length) list.textContent = "No matching runs in the latest 50.";
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No matching runs in the latest 50.";
+      list.appendChild(empty);
+      return;
+    }
     filtered.forEach((r) => {
-      const row = document.createElement("div");
-      row.className = "row-item" + (state.selectedRunId === r.id ? " selected" : "");
-      const meta = document.createElement("div");
-      meta.className = "row-meta";
-      const t = document.createElement("span");
-      t.className = "row-title";
-      t.textContent = r.workflow_id;
-      const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = r.id.slice(0, 12);
-      meta.appendChild(t);
-      meta.appendChild(s);
-      const right = document.createElement("div");
-      right.className = "toolbar";
-      right.appendChild(statusPill(r.status));
-      const btn = document.createElement("button");
-      btn.className = "btn btn-sm";
-      btn.textContent = "Inspect";
-      btn.addEventListener("click", () => showRun(r.id));
-      right.appendChild(btn);
-      row.appendChild(meta);
-      row.appendChild(right);
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "run-row" + (state.selectedRunId === r.id ? " selected" : "");
+      const top = document.createElement("div");
+      top.className = "run-row-top";
+      const wf = document.createElement("span");
+      wf.className = "run-row-wf mono";
+      wf.textContent = r.workflow_id;
+      top.append(wf, statusIndicator(r.status));
+      const sub = document.createElement("span");
+      sub.className = "mono small muted";
+      sub.textContent = r.id.slice(0, 12);
+      row.append(top, sub);
+      row.addEventListener("click", () => showRun(r.id));
       list.appendChild(row);
     });
   }
@@ -1254,36 +1789,41 @@
     const [apprs, arts] = await Promise.all([api("GET", path), api("GET", "/api/v1/artifacts")]);
     $("approvals-count").textContent = String(apprs.length);
     if (!statusFilter || statusFilter === "pending") {
-      const pending = apprs.filter(a => a.status === "pending").length;
+      const pending = apprs.filter((a) => a.status === "pending").length;
       $("nav-approval-badge").textContent = String(pending);
       $("nav-approval-badge").classList.toggle("hidden", !pending);
     }
     const aList = $("approvals-list");
-    aList.textContent = apprs.length ? "" : "No approvals match this filter.";
+    aList.textContent = "";
+    if (!apprs.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No approvals match this filter.";
+      aList.appendChild(empty);
+    }
     apprs.forEach((a) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = a.action + " @ " + a.node_id;
       const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = "run " + a.run_id.slice(0, 10) + (a.reason ? " • " + a.reason : "");
-      meta.appendChild(t);
-      meta.appendChild(s);
-      row.appendChild(meta);
+      s.className = "ledger-sub mono";
+      s.textContent = "run " + a.run_id.slice(0, 10) + (a.reason ? " · " + a.reason : "");
+      meta.append(t, s);
       const right = document.createElement("div");
       right.className = "toolbar";
-      right.appendChild(statusPill(a.status));
+      right.appendChild(statusIndicator(a.status));
       if (a.status === "pending") {
         const reasonIn = document.createElement("input");
         reasonIn.type = "text";
         reasonIn.placeholder = "Optional reason";
         reasonIn.setAttribute("aria-label", "Decision reason for " + a.node_id);
         const okBtn = document.createElement("button");
-        okBtn.className = "btn btn-ok btn-sm";
+        okBtn.className = "btn btn-primary btn-xs";
+        okBtn.type = "button";
         okBtn.textContent = "Approve";
         okBtn.addEventListener("click", async () => {
           try {
@@ -1296,7 +1836,8 @@
           } catch (err) { toast(err.message, "err"); }
         });
         const noBtn = document.createElement("button");
-        noBtn.className = "btn btn-danger btn-sm";
+        noBtn.className = "btn btn-danger btn-xs";
+        noBtn.type = "button";
         noBtn.textContent = "Deny";
         noBtn.addEventListener("click", async () => {
           try {
@@ -1308,31 +1849,35 @@
             await refreshApprovals();
           } catch (err) { toast(err.message, "err"); }
         });
-        right.appendChild(reasonIn);
-        right.appendChild(okBtn);
-        right.appendChild(noBtn);
+        right.append(reasonIn, okBtn, noBtn);
       }
-      row.appendChild(right);
+      row.append(meta, right);
       aList.appendChild(row);
     });
 
     const artList = $("artifacts-list");
-    artList.textContent = arts.length ? "" : "Approved reports will appear here.";
+    artList.textContent = "";
+    if (!arts.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "Approved workspace artifacts will appear here.";
+      artList.appendChild(empty);
+    }
     arts.forEach((art) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = art.name;
       const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = art.size_bytes + " B • sha256:" + art.sha256.slice(0, 12);
-      meta.appendChild(t);
-      meta.appendChild(s);
+      s.className = "ledger-sub mono";
+      s.textContent = art.size_bytes + " B · sha256:" + art.sha256.slice(0, 12);
+      meta.append(t, s);
       const btn = document.createElement("button");
-      btn.className = "btn btn-sm";
+      btn.className = "btn btn-xs";
+      btn.type = "button";
       btn.textContent = "View";
       btn.addEventListener("click", async () => {
         const full = await api("GET", "/api/v1/artifacts/" + art.id);
@@ -1340,8 +1885,7 @@
         $("copy-artifact-btn").classList.remove("hidden");
         $("artifact-detail").textContent = JSON.stringify(full, null, 2);
       });
-      row.appendChild(meta);
-      row.appendChild(btn);
+      row.append(meta, btn);
       artList.appendChild(row);
     });
   }
@@ -1363,41 +1907,194 @@
         sel.appendChild(o);
       });
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = e.suite_name;
       const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = e.workflow_id + " • " + e.passed_cases + "/" + e.total_cases + " passed";
-      meta.appendChild(t);
-      meta.appendChild(s);
-      row.appendChild(meta);
-      row.appendChild(statusPill(e.score === 1 ? "ok" : "warn"));
+      s.className = "ledger-sub mono";
+      s.textContent = e.workflow_id + " · " + e.passed_cases + "/" + e.total_cases + " passed · score " + e.score;
+      meta.append(t, s);
+      row.append(meta, statusIndicator(e.score === 1 ? "ok" : "warn"));
       eList.appendChild(row);
     });
+    $("compare-eval-btn").disabled = !evals.length;
+    if (!evals.length) {
+      [baseSel, candSel].forEach((sel) => {
+        const o = document.createElement("option");
+        o.value = "";
+        o.textContent = "No evals yet";
+        sel.appendChild(o);
+      });
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No evaluation runs yet.";
+      eList.appendChild(empty);
+    }
 
     $("traces-count").textContent = String(traces.length);
-    const trList = $("traces-list");
-    trList.textContent = "";
+    const tbody = $("traces-list");
+    tbody.textContent = "";
+    if (!traces.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "empty-cell";
+      td.textContent = "No trace spans recorded yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
     traces.slice(0, 60).forEach((sp) => {
-      const row = document.createElement("div");
-      row.className = "row-item";
-      const meta = document.createElement("div");
-      meta.className = "row-meta";
-      const t = document.createElement("span");
-      t.className = "row-title";
-      t.textContent = "[" + sp.kind + "] " + sp.name;
-      const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = "trace=" + sp.trace_id.slice(0, 10) + " • " + sp.duration_ms + "ms";
-      meta.appendChild(t);
-      meta.appendChild(s);
-      row.appendChild(meta);
-      row.appendChild(statusPill(sp.status));
-      trList.appendChild(row);
+      const tr = document.createElement("tr");
+      const td1 = document.createElement("td");
+      td1.appendChild(statusIndicator(sp.status));
+      const td2 = document.createElement("td");
+      td2.className = "mono muted";
+      td2.textContent = sp.kind;
+      const td3 = document.createElement("td");
+      td3.className = "mono";
+      td3.textContent = sp.name;
+      const td4 = document.createElement("td");
+      td4.className = "mono muted";
+      td4.textContent = sp.trace_id.slice(0, 12);
+      const td5 = document.createElement("td");
+      td5.className = "mono col-right";
+      td5.textContent = sp.duration_ms + " ms";
+      tr.append(td1, td2, td3, td4, td5);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderProviderUsageChart(analytics) {
+    const container = $("gw-usage-chart");
+    container.textContent = "";
+    const items = (analytics && analytics.by_provider) || [];
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No provider calls recorded in SQL ledger yet. Chart renders automatically from real usage.";
+      container.appendChild(empty);
+      return;
+    }
+    const maxTok = Math.max(1, ...items.map((p) => p.total_tokens || 0));
+    const rowH = 26;
+    const h = items.length * rowH + 14;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 460 " + h);
+    svg.setAttribute("class", "chart-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Provider token usage bar chart");
+
+    items.forEach((p, idx) => {
+      const y = 8 + idx * rowH;
+      const label = document.createElementNS(SVG_NS, "text");
+      label.setAttribute("x", "0");
+      label.setAttribute("y", String(y + 12));
+      label.setAttribute("fill", "var(--text-secondary)");
+      label.setAttribute("font-size", "11");
+      label.setAttribute("font-family", "var(--font-mono)");
+      label.textContent = p.provider.slice(0, 16);
+      svg.appendChild(label);
+
+      const bgBar = document.createElementNS(SVG_NS, "rect");
+      bgBar.setAttribute("x", "124");
+      bgBar.setAttribute("y", String(y + 3));
+      bgBar.setAttribute("width", "236");
+      bgBar.setAttribute("height", "12");
+      bgBar.setAttribute("rx", "2");
+      bgBar.setAttribute("fill", "var(--surface-subtle)");
+      svg.appendChild(bgBar);
+
+      const fillW = Math.max(3, Math.round((p.total_tokens / maxTok) * 236));
+      const bar = document.createElementNS(SVG_NS, "rect");
+      bar.setAttribute("x", "124");
+      bar.setAttribute("y", String(y + 3));
+      bar.setAttribute("width", String(fillW));
+      bar.setAttribute("height", "12");
+      bar.setAttribute("rx", "2");
+      bar.setAttribute("fill", "var(--accent)");
+      svg.appendChild(bar);
+
+      const val = document.createElementNS(SVG_NS, "text");
+      val.setAttribute("x", "368");
+      val.setAttribute("y", String(y + 12));
+      val.setAttribute("fill", "var(--text)");
+      val.setAttribute("font-size", "10.5");
+      val.setAttribute("font-family", "var(--font-mono)");
+      val.textContent = p.total_tokens + " tok (" + p.total_attempts + ")";
+      svg.appendChild(val);
+    });
+      container.appendChild(svg);
+      const cap = document.createElement("div");
+      cap.className = "chart-caption mono";
+      cap.textContent = items.length + " active provider(s) · " + analytics.total_tokens + " total tokens · " +
+        analytics.total_requests + " request(s) · " + formatUsd(analytics.cost_usd);
+      container.appendChild(cap);
+    }
+
+  function renderGatewayCatalog() {
+    const tbody = $("gateway-catalog-body");
+    tbody.textContent = "";
+    const healthByProv = Object.fromEntries(state.gatewayHealth.map((h) => [h.provider, h]));
+    const rows = [];
+    state.gatewayRoutes.forEach((rt) => {
+      rt.candidates.forEach((c) => {
+        rows.push({ route: rt, cap: c, health: healthByProv[c.provider] });
+      });
+    });
+
+    const filtered = rows.filter(({ cap }) => {
+      if (state.gatewayFilter === "free") return cap.is_free;
+      if (state.gatewayFilter === "local") return cap.local;
+      if (state.gatewayFilter === "tools") return cap.tools;
+      if (state.gatewayFilter === "structured") return cap.structured;
+      return true;
+    });
+
+    if (!filtered.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "empty-cell";
+      td.textContent = rows.length ? "No configured candidates match this capability filter." : "Model Gateway disabled or no routes configured.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    filtered.forEach(({ route, cap, health }) => {
+      const tr = document.createElement("tr");
+      const tdH = document.createElement("td");
+      tdH.appendChild(statusIndicator(health ? health.status : "healthy"));
+      const tdP = document.createElement("td");
+      tdP.className = "mono";
+      tdP.textContent = cap.provider;
+      const tdM = document.createElement("td");
+      tdM.className = "mono";
+      tdM.textContent = cap.model;
+      const tdR = document.createElement("td");
+      tdR.className = "mono muted";
+      tdR.textContent = route.name + " · " + route.default_mode;
+      const tdF = document.createElement("td");
+      if (cap.is_free) tdF.appendChild(tagInline("FREE $0", "free"));
+      else if (cap.input_nanos === null || cap.output_nanos === null) tdF.appendChild(tagInline("UNPRICED", "warn"));
+      else tdF.textContent = cap.input_nanos + "/" + cap.output_nanos + " n$/tok";
+      const tdCtx = document.createElement("td");
+      tdCtx.className = "mono muted";
+      tdCtx.textContent = String(cap.context_tokens);
+      const tdCap = document.createElement("td");
+      tdCap.className = "mono muted";
+      tdCap.textContent = [cap.local ? "local" : "public", cap.tools ? "tools" : "", cap.structured ? "json" : ""].filter(Boolean).join(" · ");
+      const tdRpm = document.createElement("td");
+      tdRpm.className = "mono muted col-right";
+      tdRpm.textContent = health
+        ? (health.recent_rpm + (health.rpm_limit ? "/" + health.rpm_limit : "") + " · " + health.rate_limit_hits + " 429s")
+        : "—";
+      tr.append(tdH, tdP, tdM, tdR, tdF, tdCtx, tdCap, tdRpm);
+      tbody.appendChild(tr);
     });
   }
 
@@ -1405,53 +2102,58 @@
     const banner = $("gateway-state-banner");
     const bBox = $("gateway-budget-box");
     const aBox = $("gateway-analytics-box");
-    const rList = $("gateway-routes-list");
-    const hList = $("gateway-health-list");
-    const pList = $("gw-presets-list");
+    const pBody = $("gw-presets-list");
     const routeSel = $("gw-explain-route");
     bBox.textContent = "";
     aBox.textContent = "";
-    rList.textContent = "";
-    hList.textContent = "";
-    pList.textContent = "";
+    pBody.textContent = "";
     routeSel.textContent = "";
 
-    // Always load static local/free provider presets (works even if --enable-gateway is off).
     try {
       const presets = await api("GET", "/api/v1/models/presets");
       presets.forEach((pr) => {
-        const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = pr.name + " (" + pr.family + " · " + pr.tier + ")";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = pr.example_model + " — " + pr.notes;
-        meta.append(t, s);
-        const right = document.createElement("div");
-        right.className = "toolbar";
-        right.appendChild(statusPill(pr.local ? "ready" : pr.tier));
+        const tr = document.createElement("tr");
+        const td1 = document.createElement("td");
+        td1.textContent = pr.name;
+        const td2 = document.createElement("td");
+        td2.className = "mono";
+        td2.textContent = pr.family;
+        const td3 = document.createElement("td");
+        td3.appendChild(tagInline(pr.local ? "local" : pr.tier, pr.local || pr.tier === "free" ? "free" : ""));
+        const td4 = document.createElement("td");
+        td4.className = "mono muted";
+        td4.textContent = pr.example_model;
+        const td5 = document.createElement("td");
+        td5.className = "muted small";
+        td5.textContent = pr.notes;
+        const td6 = document.createElement("td");
+        td6.className = "col-right";
         const cpBtn = document.createElement("button");
-        cpBtn.className = "btn btn-sm";
+        cpBtn.className = "btn btn-xs";
+        cpBtn.type = "button";
         cpBtn.textContent = "Copy JSON";
         cpBtn.addEventListener("click", async () => {
+          const snippet = JSON.stringify(pr.example_config, null, 2);
           try {
-            await navigator.clipboard.writeText(JSON.stringify(pr.example_config, null, 2));
-            toast("Copied " + pr.id + " config snippet", "ok");
+            await navigator.clipboard.writeText(snippet);
+            toast("Copied " + pr.id + " snippet", "ok");
           } catch (_) {
-            $("gw-estimate-out").textContent = JSON.stringify(pr.example_config, null, 2);
-            toast("Shown " + pr.id + " config snippet below", "ok");
+            $("gw-estimate-out").textContent = snippet;
+            toast("Loaded " + pr.id + " snippet into output box", "ok");
           }
         });
-        right.appendChild(cpBtn);
-        row.append(meta, right);
-        pList.appendChild(row);
+        td6.appendChild(cpBtn);
+        tr.append(td1, td2, td3, td4, td5, td6);
+        pBody.appendChild(tr);
       });
     } catch (_) {
-      pList.textContent = "Connect to browse local and free-tier provider presets.";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "empty-cell";
+      td.textContent = "Connect to browse local and free-tier provider presets.";
+      tr.appendChild(td);
+      pBody.appendChild(tr);
     }
 
     try {
@@ -1462,9 +2164,10 @@
         api("GET", "/api/v1/models/analytics"),
       ]);
       state.gatewayRoutes = routes;
+      state.gatewayHealth = health;
       $("gw-explain-btn").disabled = false;
       $("discover-models-btn").disabled = false;
-      banner.textContent = "Model Gateway active (" + routes.length + " operator routes configured). Unknown pricing is never treated as free.";
+      banner.textContent = "Model Gateway active (" + routes.length + " operator route(s) configured). Unknown pricing is never treated as free.";
 
       const bars = [
         ["Calls", budget.charged_calls, budget.charged_calls + budget.remaining_calls],
@@ -1476,89 +2179,68 @@
       bars.forEach(([label, used, total]) => {
         const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
         const wrap = document.createElement("div");
-        const txt = document.createElement("div");
-        txt.className = "small muted";
-        txt.textContent = label + ": " + used + " / " + total + " (" + pct + "%)";
+        const head = document.createElement("div");
+        head.className = "meter-head";
+        const lEl = document.createElement("span");
+        lEl.className = "muted";
+        lEl.textContent = label;
+        const rEl = document.createElement("span");
+        rEl.className = "mono";
+        rEl.textContent = total === 0 && label === "Budget (nanos)"
+          ? "$0 hard cap"
+          : used + " / " + total + " (" + pct + "%)";
+        head.append(lEl, rEl);
         const track = document.createElementNS(SVG_NS, "svg");
-        track.setAttribute("viewBox", "0 0 100 10");
+        track.setAttribute("viewBox", "0 0 100 6");
         track.setAttribute("preserveAspectRatio", "none");
         track.setAttribute("class", "progress-wrap");
         const fill = document.createElementNS(SVG_NS, "rect");
         fill.setAttribute("x", "0");
         fill.setAttribute("y", "0");
         fill.setAttribute("width", String(pct));
-        fill.setAttribute("height", "10");
-        fill.setAttribute("rx", "5");
-        fill.setAttribute("fill", pct >= 85 ? "#f59e0b" : "#3b82f6");
+        fill.setAttribute("height", "6");
+        fill.setAttribute("fill", pct >= 85 ? "var(--warn)" : "var(--accent)");
         track.appendChild(fill);
-        wrap.appendChild(txt);
-        wrap.appendChild(track);
+        wrap.append(head, track);
         bBox.appendChild(wrap);
       });
 
-      const strip = document.createElement("div");
-      strip.className = "stat-strip";
       [
-        "Requests: " + analytics.total_requests,
-        "Fallbacks: " + analytics.fallback_requests,
-        "Rate limits: " + analytics.rate_limited_attempts,
-        "Tokens: " + analytics.total_tokens,
-        "Cost USD: " + (analytics.cost_usd ?? "unpriced"),
-      ].forEach((txt) => {
-        const chip = document.createElement("span");
-        chip.className = "stat-chip";
-        chip.textContent = txt;
-        strip.appendChild(chip);
+        ["Requests", String(analytics.total_requests)],
+        ["Fallbacks", String(analytics.fallback_requests)],
+        ["429 Hits", String(analytics.rate_limited_attempts)],
+        ["Tokens", String(analytics.total_tokens)],
+        ["Est. Cost", formatUsd(analytics.cost_usd)],
+      ].forEach(([k, v]) => {
+        const kv = document.createElement("div");
+        kv.className = "metric-kv";
+        const kEl = document.createElement("span");
+        kEl.className = "metric-k";
+        kEl.textContent = k;
+        const vEl = document.createElement("span");
+        vEl.className = "metric-v";
+        vEl.textContent = v;
+        kv.append(kEl, vEl);
+        aBox.appendChild(kv);
       });
-      aBox.appendChild(strip);
+
+      renderProviderUsageChart(analytics);
+      renderGatewayCatalog();
 
       routes.forEach((rt) => {
         const opt = document.createElement("option");
         opt.value = rt.name + "|" + rt.classification;
-        opt.textContent = rt.name + " (" + rt.classification + " · default:" + rt.default_mode + ")";
+        opt.textContent = rt.name + " (" + rt.classification + " · " + rt.default_mode + ")";
         routeSel.appendChild(opt);
-
-        const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = rt.name + " (" + rt.classification + ", " + rt.default_mode + ", " + rt.timeout_seconds + "s)";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = rt.candidates.map((c) => c.provider + ":" + c.model + (c.is_free ? " [FREE]" : "")).join(" -> ");
-        meta.append(t, s);
-        row.appendChild(meta);
-        rList.appendChild(row);
-      });
-
-      health.forEach((h) => {
-        const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = h.provider + " (" + h.family + " · " + h.model + ")";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = [
-          "tier=" + h.tier,
-          h.is_free ? "free" : "priced/unpriced",
-          "rpm=" + h.recent_rpm + (h.rpm_limit ? "/" + h.rpm_limit : ""),
-          "429s=" + h.rate_limit_hits,
-          h.cooldown_remaining_seconds ? "cooldown=" + h.cooldown_remaining_seconds + "s" : "",
-        ].filter(Boolean).join(" · ");
-        meta.append(t, s);
-        row.append(meta, statusPill(h.status));
-        hList.appendChild(row);
       });
     } catch (_) {
       state.gatewayRoutes = [];
+      state.gatewayHealth = [];
+      renderProviderUsageChart(null);
+      renderGatewayCatalog();
       $("gw-explain-btn").disabled = true;
       $("discover-models-btn").disabled = true;
-      banner.textContent = "Model Gateway is disabled on this server. Restart with --enable-gateway and a private gateway.json to activate live routing; token estimation and provider presets below remain available.";
+      banner.textContent = "Model Gateway is disabled on this server. Restart with --enable-gateway and private gateway.json for live routing; token preflight and presets below remain available.";
     }
   }
 
@@ -1572,54 +2254,61 @@
 
     const sList = $("schedules-list");
     sList.textContent = "";
+    if (!scheds.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No recurring schedules created yet.";
+      sList.appendChild(empty);
+    }
     scheds.forEach((s) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = s.name;
       const sb = document.createElement("span");
-      sb.className = "row-sub";
-      sb.textContent = (s.cron ? "cron: " + s.cron : "every " + s.interval_seconds + "s") + " • runs=" + s.run_count;
-      meta.appendChild(t);
-      meta.appendChild(sb);
+      sb.className = "ledger-sub mono";
+      sb.textContent = (s.cron ? "cron: " + s.cron : "every " + s.interval_seconds + "s") + " · runs=" + s.run_count;
+      meta.append(t, sb);
       const actions = document.createElement("div");
       actions.className = "toolbar";
-      actions.appendChild(statusPill(s.status));
+      actions.appendChild(statusIndicator(s.status));
       if (s.status === "active" || s.status === "paused") {
         const trig = document.createElement("button");
-        trig.className = "btn btn-sm";
+        trig.className = "btn btn-xs";
+        trig.type = "button";
         trig.textContent = "Run Now";
         trig.addEventListener("click", async () => {
           try {
             const run = await api("POST", "/api/v1/schedules/" + s.id + "/trigger");
             toast("Triggered run " + run.id.slice(0, 8), "ok");
-            await Promise.all([refreshSchedulesAndMemory(), refreshRuns()]);
+            await refreshSchedulesAndMemory();
           } catch (err) { toast(err.message, "err"); }
         });
-        actions.appendChild(trig);
         const toggle = document.createElement("button");
-        toggle.className = "btn btn-sm";
+        toggle.className = "btn btn-xs";
+        toggle.type = "button";
         toggle.textContent = s.status === "active" ? "Pause" : "Resume";
         toggle.addEventListener("click", async () => {
           const act = s.status === "active" ? "pause" : "resume";
           await api("POST", "/api/v1/schedules/" + s.id + "/" + act);
           await refreshSchedulesAndMemory();
         });
-        actions.appendChild(toggle);
         const cancel = document.createElement("button");
-        cancel.className = "btn btn-danger btn-sm";
+        cancel.className = "btn btn-danger btn-xs";
+        cancel.type = "button";
         cancel.textContent = "Cancel";
         cancel.addEventListener("click", async () => {
+          const ok = await confirmAction("Cancel schedule?", "Schedule '" + s.name + "' will be permanently cancelled.", "Cancel Schedule");
+          if (!ok) return;
           await api("POST", "/api/v1/schedules/" + s.id + "/cancel");
           await refreshSchedulesAndMemory();
         });
-        actions.appendChild(cancel);
+        actions.append(trig, toggle, cancel);
       }
-      row.appendChild(meta);
-      row.appendChild(actions);
+      row.append(meta, actions);
       sList.appendChild(row);
     });
 
@@ -1629,31 +2318,39 @@
   function renderMemoryList(items) {
     const list = $("mem-list");
     list.textContent = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No private memory records stored.";
+      list.appendChild(empty);
+      return;
+    }
     items.forEach((m) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title";
       t.textContent = m.content;
       const s = document.createElement("span");
-      s.className = "row-sub";
-      s.textContent = "source=" + m.source + " • rev=" + m.revision + (m.indexable ? " • indexable" : "");
-      meta.appendChild(t);
-      meta.appendChild(s);
+      s.className = "ledger-sub mono";
+      s.textContent = "source=" + m.source + " · rev=" + m.revision + (m.indexable ? " · indexable" : "");
+      meta.append(t, s);
       const del = document.createElement("button");
-      del.className = "btn btn-danger btn-sm";
+      del.className = "btn btn-danger btn-xs";
+      del.type = "button";
       del.textContent = "Delete";
       del.addEventListener("click", async () => {
+        const ok = await confirmAction("Delete memory record?", "Remove private memory item " + m.id.slice(0, 10) + "?", "Delete");
+        if (!ok) return;
         try {
           await api("DELETE", "/api/v1/memory/" + m.id, undefined, { "If-Match": '"' + m.revision + '"' });
           toast("Deleted memory record", "ok");
           await refreshSchedulesAndMemory();
         } catch (err) { toast(err.message, "err"); }
       });
-      row.appendChild(meta);
-      row.appendChild(del);
+      row.append(meta, del);
       list.appendChild(row);
     });
   }
@@ -1664,28 +2361,50 @@
       api("GET", "/api/v1/sandbox/policy"),
       api("GET", "/api/v1/mcp/servers"),
     ]);
+    const sum = $("sandbox-summary");
+    sum.textContent = "";
+    [
+      ["Backend", status.backend || "unavailable"],
+      ["Available", status.available ? "yes" : "no (fail-closed)"],
+      ["Network", policy.allow_network ? "enabled" : "disabled"],
+      ["Timeout", (policy.timeout_seconds ?? "—") + " s"],
+      ["CPU / Mem", (policy.max_cpu_seconds ?? "—") + "s / " + (policy.max_memory_mb ?? "—") + " MB"],
+    ].forEach(([k, v]) => {
+      const kv = document.createElement("div");
+      kv.className = "metric-kv";
+      const kEl = document.createElement("span");
+      kEl.className = "metric-k";
+      kEl.textContent = k;
+      const vEl = document.createElement("span");
+      vEl.className = "metric-v";
+      vEl.textContent = v;
+      kv.append(kEl, vEl);
+      sum.appendChild(kv);
+    });
     $("sandbox-box").textContent = JSON.stringify({ status, policy }, null, 2);
+
     const mList = $("mcp-servers-list");
     mList.textContent = "";
     if (!mcps.length) {
-      mList.textContent = "No external MCP client servers activated (--enable-mcp with mcp.json).";
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No external MCP client servers activated (--enable-mcp with private mcp.json).";
+      mList.appendChild(empty);
       return;
     }
     mcps.forEach((srv) => {
       const row = document.createElement("div");
-      row.className = "row-item";
+      row.className = "ledger-row";
       const meta = document.createElement("div");
-      meta.className = "row-meta";
+      meta.className = "ledger-meta";
       const t = document.createElement("span");
-      t.className = "row-title";
+      t.className = "ledger-title mono";
       t.textContent = srv.name + " (" + srv.transport + ")";
       const s = document.createElement("span");
-      s.className = "row-sub";
+      s.className = "ledger-sub mono";
       s.textContent = "tools: " + srv.tools.map((x) => x.name).join(", ");
-      meta.appendChild(t);
-      meta.appendChild(s);
-      row.appendChild(meta);
-      row.appendChild(statusPill(srv.enabled ? "active" : "disabled"));
+      meta.append(t, s);
+      row.append(meta, statusIndicator(srv.enabled ? "active" : "disabled"));
       mList.appendChild(row);
     });
   }
@@ -1735,15 +2454,130 @@
   function showRun(runId) {
     state.selectedRunId = runId;
     state.selectedRunData = null;
+    state.selectedRunNodeId = null;
     state.lastDiagnosis = null;
     $("replay-run-btn").disabled = $("cancel-run-btn").disabled = $("export-otlp-btn").disabled = $("flight-recorder-btn").disabled = true;
     $("selected-run-title").textContent = "Loading run…";
     $("run-dag-canvas").replaceChildren();
+    $("selected-step-banner").classList.add("hidden");
     $("review-run-btn").classList.add("hidden");
     $("runs-status-filter").value = "";
     document.querySelector('[data-subtab="steps"]').click();
     return openTab("runs");
   }
+
+  // Command palette actions
+  function commandEntries() {
+    const entries = [
+      { label: "Go to Overview", group: "nav", run: () => openTab("overview") },
+      { label: "Go to Visual Workflow Studio", group: "nav", run: () => openTab("editor") },
+      { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
+      { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
+      { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
+      { label: "Go to Evaluations & Traces", group: "nav", run: () => openTab("observability") },
+      { label: "Go to Schedules & Memory", group: "nav", run: () => openTab("schedules") },
+      { label: "Go to Security & Sandbox", group: "nav", run: () => openTab("security") },
+      { label: "Toggle Light / Dark Theme", group: "ui", run: () => toggleTheme() },
+      { label: "Toggle Navigation Sidebar", group: "ui", run: () => toggleSidebar() },
+      { label: "Refresh Active View", group: "ui", run: () => refreshActive() },
+    ];
+    if (state.connected) {
+      entries.push({ label: "Run Zero-Credit Offline Demo", group: "action", run: () => runOfflineDemoNow() });
+    }
+    TEMPLATE_META.forEach((tpl) => {
+      entries.push({
+        label: "Load Template: " + tpl.name,
+        group: "template",
+        run: () => {
+          $("wf-template").value = tpl.key;
+          $("wf-id").value = tpl.id;
+          loadTemplate(tpl.key);
+          openTab("editor");
+        },
+      });
+    });
+    return entries;
+  }
+
+  function renderCmdResults() {
+    const q = $("cmd-input").value.trim().toLowerCase();
+    const matches = commandEntries().filter((e) => !q || e.label.toLowerCase().includes(q) || e.group.includes(q));
+    state.cmdMatches = matches;
+    state.cmdIndex = Math.min(state.cmdIndex, Math.max(0, matches.length - 1));
+    const list = $("cmd-results");
+    list.textContent = "";
+    if (!matches.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No matching commands.";
+      list.appendChild(empty);
+      return;
+    }
+    matches.forEach((item, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "option";
+      btn.className = "cmd-item" + (idx === state.cmdIndex ? " active" : "");
+      const lbl = document.createElement("span");
+      lbl.textContent = item.label;
+      const grp = document.createElement("span");
+      grp.className = "cmd-item-group";
+      grp.textContent = item.group;
+      btn.append(lbl, grp);
+      btn.addEventListener("click", () => {
+        $("cmd-dialog").close();
+        Promise.resolve(item.run()).catch((err) => toast(err.message, "err"));
+      });
+      list.appendChild(btn);
+    });
+  }
+
+  function openCommandPalette() {
+    const dlg = $("cmd-dialog");
+    $("cmd-input").value = "";
+    state.cmdIndex = 0;
+    renderCmdResults();
+    if (!dlg.open) dlg.showModal();
+    $("cmd-input").focus();
+  }
+
+  $("cmd-palette-btn").addEventListener("click", openCommandPalette);
+  $("cmd-input").addEventListener("input", () => { state.cmdIndex = 0; renderCmdResults(); });
+  $("cmd-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (state.cmdMatches.length) state.cmdIndex = (state.cmdIndex + 1) % state.cmdMatches.length;
+      renderCmdResults();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (state.cmdMatches.length) state.cmdIndex = (state.cmdIndex - 1 + state.cmdMatches.length) % state.cmdMatches.length;
+      renderCmdResults();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const chosen = state.cmdMatches[state.cmdIndex];
+      if (chosen) {
+        $("cmd-dialog").close();
+        Promise.resolve(chosen.run()).catch((err) => toast(err.message, "err"));
+      }
+    }
+  });
+  $("cmd-dialog").addEventListener("click", (ev) => {
+    if (ev.target === $("cmd-dialog")) $("cmd-dialog").close();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openCommandPalette();
+      return;
+    }
+    if (ev.key === "[" && !document.activeElement.matches("input,textarea,select")) {
+      toggleSidebar();
+    }
+  });
+
+  $("sidebar-toggle").addEventListener("click", toggleSidebar);
+  $("theme-toggle").addEventListener("click", toggleTheme);
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => openTab(btn.dataset.tab));
@@ -1763,6 +2597,29 @@
     });
   });
 
+  document.querySelectorAll(".itab").forEach((btn) => {
+    btn.addEventListener("click", () => openInspectorTab(btn.dataset.itab));
+  });
+
+  document.querySelectorAll("[data-studio-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-studio-view]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const c = $("studio-center");
+      c.classList.remove("view-canvas", "view-split", "view-json");
+      c.classList.add("view-" + btn.dataset.studioView);
+    });
+  });
+
+  document.querySelectorAll("[data-gw-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-gw-filter]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.gatewayFilter = btn.dataset.gwFilter;
+      renderGatewayCatalog();
+    });
+  });
+
   $("connect-btn").addEventListener("click", async () => {
     if (state.connected) {
       state.token = "";
@@ -1775,19 +2632,18 @@
     try {
       const ws = await api("GET", "/api/v1/workspaces/local");
       state.connected = true;
-      $("conn-status").textContent = "Workspace: " + ws.id;
-      $("conn-status").className = "pill pill-ok";
-      toast("Connected to AgentOS (" + ws.id + ")", "ok");
+      $("workspace-crumb").textContent = ws.id;
+      setStatusInline("conn-status", "ok", "Connected");
+      toast("Connected to workspace " + ws.id, "ok");
       $("token-input").classList.add("hidden");
       $("connect-guide").classList.add("hidden");
       $("connect-btn").textContent = "Disconnect";
-      $("connect-btn").className = "btn";
+      $("connect-btn").className = "btn btn-sm";
       await refreshActive();
     } catch (err) {
       state.token = "";
       state.connected = false;
-      $("conn-status").textContent = "Auth failed";
-      $("conn-status").className = "pill pill-err";
+      setStatusInline("conn-status", "err", "Auth failed");
       toast(err.message, "err");
     } finally {
       $("connect-btn").disabled = false;
@@ -1808,10 +2664,12 @@
     }
   });
 
-  // Visual DAG Studio actions
+  // Visual Workflow Studio actions
   function loadTemplate(key) {
     const spec = JSON.parse(JSON.stringify(TEMPLATES[key] || TEMPLATES.release_review));
     state.positions = computeAutoLayout(spec);
+    state.pan = { x: 0, y: 0 };
+    state.zoom = 1;
     state.selectedNodeId = spec.nodes[0] ? spec.nodes[0].id : null;
     writeEditorSpec(spec);
   }
@@ -1827,6 +2685,7 @@
       const res = await api("POST", "/api/v1/workflows/import", bundle);
       $("wf-id").value = res.workflow_id;
       state.positions = computeAutoLayout(res.spec);
+      state.pan = { x: 0, y: 0 };
       state.selectedNodeId = null;
       writeEditorSpec(res.spec);
       toast("Imported verified bundle " + res.workflow_id + " @ " + res.revision.slice(0, 10), "ok");
@@ -1845,6 +2704,7 @@
     spec.output = node.id;
     state.positions = computeAutoLayout(spec);
     state.selectedNodeId = node.id;
+    openInspectorTab("node");
     writeEditorSpec(spec);
   }
 
@@ -1876,11 +2736,17 @@
   });
   $("auto-layout-btn").addEventListener("click", () => {
     state.positions = computeAutoLayout(parseEditorSpec());
+    state.pan = { x: 0, y: 0 };
     renderDag();
   });
-  $("zoom-in-btn").addEventListener("click", () => { state.zoom = Math.min(1.6, +(state.zoom + 0.15).toFixed(2)); renderDag(); });
-  $("zoom-out-btn").addEventListener("click", () => { state.zoom = Math.max(0.6, +(state.zoom - 0.15).toFixed(2)); renderDag(); });
-  $("zoom-reset-btn").addEventListener("click", () => { state.zoom = 1; renderDag(); });
+  $("fit-view-btn").addEventListener("click", () => {
+    state.pan = { x: 0, y: 0 };
+    state.zoom = 1;
+    renderDag();
+  });
+  $("zoom-in-btn").addEventListener("click", () => { state.zoom = Math.min(1.8, +(state.zoom + 0.15).toFixed(2)); renderDag(); });
+  $("zoom-out-btn").addEventListener("click", () => { state.zoom = Math.max(0.55, +(state.zoom - 0.15).toFixed(2)); renderDag(); });
+  $("zoom-reset-btn").addEventListener("click", () => { state.zoom = 1; state.pan = { x: 0, y: 0 }; renderDag(); });
 
   $("delete-node-btn").addEventListener("click", () => {
     if (!state.selectedNodeId) return;
@@ -1900,11 +2766,9 @@
       const wfId = workflowId();
       const res = await api("POST", "/api/v1/workflows/" + wfId + "/validate", parseEditorSpec());
       $("wf-feedback").textContent = "Valid " + res.revision.slice(0, 10);
-      $("wf-feedback").className = "pill pill-ok";
       toast("Workflow valid: " + res.revision.slice(0, 16), "ok");
     } catch (err) {
       $("wf-feedback").textContent = "Invalid";
-      $("wf-feedback").className = "pill pill-err";
       toast(err.message, "err");
     }
   });
@@ -1972,6 +2836,8 @@
   });
   $("cancel-run-btn").addEventListener("click", async () => {
     if (!state.selectedRunId) return;
+    const ok = await confirmAction("Cancel active run?", "Stop execution of run " + state.selectedRunId.slice(0, 12) + "?", "Cancel Run");
+    if (!ok) return;
     try {
       await api("POST", "/api/v1/runs/" + state.selectedRunId + "/cancel");
       toast("Run cancelled", "ok");
@@ -2002,7 +2868,7 @@
       };
       const res = await api("POST", "/api/v1/evals/runs", payload);
       toast("Eval completed: score " + res.score, "ok");
-      await Promise.all([refreshObservability(), refreshOverview()]);
+      await refreshObservability();
     } catch (err) { toast(err.message, "err"); }
   });
   $("compare-eval-btn").addEventListener("click", async () => {
@@ -2011,6 +2877,110 @@
       const c = $("eval-candidate-select").value;
       const diff = await api("GET", "/api/v1/evals/compare?baseline=" + b + "&candidate=" + c);
       $("eval-compare-out").textContent = JSON.stringify(diff, null, 2);
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  // Model Gateway actions
+  $("gw-explain-btn").addEventListener("click", async () => {
+    try {
+      const sel = $("gw-explain-route").value;
+      if (!sel) throw new Error("No gateway route available");
+      const parts = sel.split("|");
+      const body = {
+        route: parts[0],
+        classification: parts[1],
+        prompt: $("gw-explain-prompt").value.trim() || "Explain route selection",
+        routing_mode: $("gw-explain-mode").value,
+      };
+      if ($("gw-explain-max-cost").value.trim() !== "") {
+        body.max_cost_nanos = Number($("gw-explain-max-cost").value.trim());
+      }
+      const res = await api("POST", "/api/v1/models/explain", body);
+      $("gw-explain-summary").textContent = res.summary;
+      const box = $("gw-explain-result");
+      box.textContent = "";
+      const tbl = document.createElement("table");
+      tbl.className = "data-table data-table-compact";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["Status", "Provider", "Model", "Reason", "Cost"].forEach((h, idx) => {
+        const th = document.createElement("th");
+        if (idx === 4) th.className = "col-right";
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      res.decisions.forEach((d) => {
+        const tr = document.createElement("tr");
+        const td1 = document.createElement("td");
+        td1.appendChild(statusIndicator(d.status));
+        const td2 = document.createElement("td");
+        td2.className = "mono";
+        td2.textContent = d.provider;
+        const td3 = document.createElement("td");
+        td3.className = "mono muted";
+        td3.textContent = d.model;
+        const td4 = document.createElement("td");
+        td4.className = "mono";
+        td4.textContent = d.reason;
+        const td5 = document.createElement("td");
+        td5.className = "mono muted col-right";
+        td5.textContent = d.estimated_cost_nanos !== null ? d.estimated_cost_nanos + " n$" : "unpriced";
+        tr.append(td1, td2, td3, td4, td5);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      box.appendChild(tbl);
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("gw-estimate-btn").addEventListener("click", async () => {
+    try {
+      const prompt = $("gw-est-prompt").value.trim();
+      if (!prompt) throw new Error("Enter a prompt to estimate");
+      const sel = $("gw-explain-route").value;
+      const body = {
+        prompt,
+        max_output_tokens: Number($("gw-est-max-out").value) || 256,
+      };
+      if (sel) body.route = sel.split("|")[0];
+      const res = await api("POST", "/api/v1/models/estimate", body);
+      $("gw-estimate-out").textContent = JSON.stringify(res, null, 2);
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("discover-models-btn").addEventListener("click", async () => {
+    try {
+      const items = await api("POST", "/api/v1/models/discover");
+      const box = $("gw-discover-list");
+      box.textContent = "";
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-inline";
+        empty.textContent = "No providers configured.";
+        box.appendChild(empty);
+        return;
+      }
+      items.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "ledger-row";
+        const meta = document.createElement("div");
+        meta.className = "ledger-meta";
+        const t = document.createElement("span");
+        t.className = "ledger-title mono";
+        t.textContent = item.provider + " (" + item.family + ")";
+        const s = document.createElement("span");
+        s.className = "ledger-sub mono";
+        s.textContent = item.local
+          ? "model=" + item.configured_model + " · found=" + (item.discovered_models.length ? item.discovered_models.join(", ") : "none")
+          : "Remote public provider skipped during loopback discovery";
+        meta.append(t, s);
+        row.append(meta, statusIndicator(item.status));
+        box.appendChild(row);
+      });
+      toast("Loopback discovery completed (" + items.length + " providers)", "ok");
     } catch (err) { toast(err.message, "err"); }
   });
 
@@ -2088,92 +3058,6 @@
     } catch (err) { toast(err.message, "err"); }
   });
 
-  // Model Gateway Studio actions
-  $("gw-explain-btn").addEventListener("click", async () => {
-    try {
-      const sel = $("gw-explain-route").value;
-      if (!sel) throw new Error("No gateway route available");
-      const parts = sel.split("|");
-      const body = {
-        route: parts[0],
-        classification: parts[1],
-        prompt: $("gw-explain-prompt").value.trim() || "Explain route selection",
-        routing_mode: $("gw-explain-mode").value,
-      };
-      if ($("gw-explain-max-cost").value.trim() !== "") {
-        body.max_cost_nanos = Number($("gw-explain-max-cost").value.trim());
-      }
-      const res = await api("POST", "/api/v1/models/explain", body);
-      $("gw-explain-summary").textContent = res.summary;
-      const box = $("gw-explain-result");
-      box.textContent = "";
-      res.decisions.forEach((d) => {
-        const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = d.provider + " (" + d.model + ")";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = [
-          "reason=" + d.reason,
-          "tier=" + d.tier,
-          d.estimated_cost_nanos !== null ? "est_nanos=" + d.estimated_cost_nanos : "unpriced",
-        ].join(" · ");
-        meta.append(t, s);
-        row.append(meta, statusPill(d.status));
-        box.appendChild(row);
-      });
-    } catch (err) { toast(err.message, "err"); }
-  });
-
-  $("gw-estimate-btn").addEventListener("click", async () => {
-    try {
-      const prompt = $("gw-est-prompt").value.trim();
-      if (!prompt) throw new Error("Enter a prompt to estimate");
-      const sel = $("gw-explain-route").value;
-      const body = {
-        prompt,
-        max_output_tokens: Number($("gw-est-max-out").value) || 256,
-      };
-      if (sel) body.route = sel.split("|")[0];
-      const res = await api("POST", "/api/v1/models/estimate", body);
-      $("gw-estimate-out").textContent = JSON.stringify(res, null, 2);
-    } catch (err) { toast(err.message, "err"); }
-  });
-
-  $("discover-models-btn").addEventListener("click", async () => {
-    try {
-      const items = await api("POST", "/api/v1/models/discover");
-      const box = $("gw-discover-list");
-      box.textContent = "";
-      if (!items.length) {
-        box.textContent = "No providers configured.";
-        return;
-      }
-      items.forEach((item) => {
-        const row = document.createElement("div");
-        row.className = "row-item";
-        const meta = document.createElement("div");
-        meta.className = "row-meta";
-        const t = document.createElement("span");
-        t.className = "row-title";
-        t.textContent = item.provider + " (" + item.family + ")";
-        const s = document.createElement("span");
-        s.className = "row-sub";
-        s.textContent = item.local
-          ? "model=" + item.configured_model + " · found=" + (item.discovered_models.length ? item.discovered_models.join(", ") : "none")
-          : "Remote public provider skipped during loopback discovery";
-        meta.append(t, s);
-        row.append(meta, statusPill(item.status));
-        box.appendChild(row);
-      });
-      toast("Loopback discovery completed (" + items.length + " providers)", "ok");
-    } catch (err) { toast(err.message, "err"); }
-  });
-
   // Sandbox dry-run check
   $("sb-check-btn").addEventListener("click", async () => {
     try {
@@ -2188,14 +3072,24 @@
     } catch (err) { toast(err.message, "err"); }
   });
 
-  // Refresh buttons
-  document.querySelectorAll('[id^="refresh-"]').forEach(btn => btn.addEventListener("click", refreshActive));
-  window.addEventListener("unhandledrejection", event => {
+  // Refresh buttons & initialization
+  document.querySelectorAll('[id^="refresh-"]').forEach((btn) => btn.addEventListener("click", refreshActive));
+  window.addEventListener("unhandledrejection", (event) => {
     event.preventDefault();
     toast(event.reason?.message || "Request failed", "err");
   });
 
+  try {
+    const savedTheme = localStorage.getItem("agentos_theme");
+    if (savedTheme === "light" || savedTheme === "dark") applyTheme(savedTheme);
+    if (localStorage.getItem("agentos_sidebar") === "collapsed") {
+      $("app-shell").classList.add("collapsed");
+      $("sidebar-toggle").setAttribute("aria-expanded", "false");
+    }
+  } catch (_) {}
+
   $("replay-run-btn").disabled = $("export-otlp-btn").disabled = $("flight-recorder-btn").disabled = $("cancel-run-btn").disabled = true;
+  renderStudioTemplatesList();
   loadTemplate("release_review");
   checkHealth();
 })();

@@ -122,26 +122,30 @@ Workflow `fixture_agent` nodes stay deterministic and offline by default; add `"
 
 ## Visual Control Plane
 
-All dashboard HTML, CSS, and JavaScript ship inside `agentos-server` with **zero external CDN assets** and strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`). All captures below are genuine Playwright Chrome 159 screenshots from local disposable profiles.
+All dashboard HTML, CSS, and JavaScript ship inside `agentos-server` with **zero external CDN assets**, Light & Dark themes, keyboard Command Palette (`Ctrl+K` / `⌘K`), collapsible navigation sidebar, accessible `<dialog>` confirmations, and strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`). See [DESIGN.md](DESIGN.md) for the full design system. All captures below are genuine Playwright Chrome 159 screenshots from local disposable profiles.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/dashboard.png" alt="AgentOS Execution Overview" width="100%"><br><sub><b>Execution Overview</b> — outcome bar, run/step/tool/approval KPIs, recent runs, and tool catalog</sub></td>
-    <td width="50%"><img src="docs/images/studio.png" alt="Visual DAG Studio" width="100%"><br><sub><b>Visual DAG Studio</b> — drag-and-drop SVG graph, Node Inspector (including model routes), 6 templates, and bundle import/export</sub></td>
+    <td width="50%"><img src="docs/images/dashboard.png" alt="AgentOS Execution Overview (Dark Theme)" width="100%"><br><sub><b>Execution Overview (Dark)</b> — inline KPI telemetry ledger, real outcome distribution bar, recent runs table, and tool catalog</sub></td>
+    <td width="50%"><img src="docs/images/studio.png" alt="Visual Workflow Studio IDE" width="100%"><br><sub><b>Visual Workflow Studio</b> — 3-pane IDE workbench with pan/zoom SVG canvas, Canvas/Split/JSON modes, live node lint, and 6 templates</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/diagnosis.png" alt="Run Inspector and Automatic Failure Diagnosis" width="100%"><br><sub><b>Failure Diagnosis &amp; Flight Recorder</b> — root-cause category, remediation checklist, one-click safe checkpoint fork, and SHA-256 flight recorder export</sub></td>
-    <td width="50%"><img src="docs/images/gateway.png" alt="Free and Budget Model Gateway Studio" width="100%"><br><sub><b>Free &amp; Budget Model Gateway Studio</b> — live health &amp; circuit monitor, dry-run route explainer, local model discovery, token preflight, and presets</sub></td>
+    <td width="50%"><img src="docs/images/diagnosis.png" alt="Execution Debugger and Failure Diagnosis" width="100%"><br><sub><b>Execution Debugger &amp; Diagnosis</b> — synchronized status-colored DAG, root-cause diagnosis, safe checkpoint fork, and flight recorder export</sub></td>
+    <td width="50%"><img src="docs/images/gateway.png" alt="Free and Budget Model Gateway Studio" width="100%"><br><sub><b>Free &amp; Budget Model Gateway</b> — SQL ledger budget meters, live provider token bar chart, capability-filtered catalog, and dry-run explainer</sub></td>
   </tr>
 </table>
 
 <details>
-<summary>More real captures: Approval Attempt Timeline &amp; 390px Responsive Mobile Layout</summary>
+<summary>More real captures: Light Theme, Trace Waterfall, Attempt Timeline &amp; 390px Mobile Viewport</summary>
 
 <table>
   <tr>
+    <td width="50%"><img src="docs/images/dashboard-light.png" alt="AgentOS Execution Overview (Light Theme)" width="100%"><br><sub><b>Architectural Paper Light Theme</b> — full high-contrast dual theme persisted locally</sub></td>
+    <td width="50%"><img src="docs/images/waterfall.png" alt="Synchronized Trace Waterfall" width="100%"><br><sub><b>Trace Waterfall</b> — synchronized execution graph and proportional span duration timeline</sub></td>
+  </tr>
+  <tr>
     <td width="68%"><img src="docs/images/attempts.png" alt="Run Inspector Attempt Timeline" width="100%"><br><sub><b>Attempt Timeline</b> — fenced attempts showing durable approval wait and post-approval resumption</sub></td>
-    <td width="32%"><img src="docs/images/mobile.png" alt="390px Mobile Viewport" width="100%"><br><sub><b>390px Narrow Viewport</b> — verified zero horizontal overflow across all 8 tabs</sub></td>
+    <td width="32%"><img src="docs/images/mobile.png" alt="390px Mobile Viewport" width="100%"><br><sub><b>390px Narrow Viewport</b> — verified zero horizontal overflow across all 8 views</sub></td>
   </tr>
 </table>
 
@@ -245,7 +249,7 @@ Every example below runs locally without paid API keys:
 
 ## Documentation Index
 
-- **Project & Release**: [v0.1.0rc1 Release Notes](docs/releases/v0.1.0rc1.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Project & Release**: [v0.1.0rc1 Release Notes](docs/releases/v0.1.0rc1.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DESIGN.md](DESIGN.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Guides & Operations**: [Local Quick Start](docs/quickstart.md) · [Hosted Deployment & Backups](docs/deployment.md) · [Local Performance Measurements](docs/performance.md)
 - **Subsystems**: [Free & Budget Model Gateway](docs/model-gateway.md) · [Memory & Session State](docs/memory.md) · [Tool Broker, Plugins & MCP](docs/tool-broker.md) · [Approvals, Artifacts & Sandbox](docs/security/approvals.md) · [Evaluations, Tracing & Analytics](docs/observability.md) · [Checkpoints, Replay, Flight Recorder & Schedules](docs/recovery-and-scheduling.md) · [Python SDK & CLI](docs/sdk-and-cli.md) · [Web Dashboard & Browser Tests](docs/dashboard.md)
 - **Security & Community**: [Threat Model](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
@@ -258,7 +262,7 @@ Every example below runs locally without paid API keys:
 
 - **Offline test suite**: **168 passed** (SQLite 3.55.0, Phases 1–12, Free & Budget Gateway, flight recorder, templates, security guards, SDK/CLI, UI CSP).
 - **Disposable PostgreSQL 17 + Qdrant service lane**: **47 passed** (migrations `0001`–`0011`, leases, crash recovery, gateway SQL budget/analytics, live Qdrant outage/restart/reindex, hosted multi-tenant JWT/RBAC isolation).
-- **Playwright Chrome 159 browser E2E**: **2/2 passed** (including 8-request initial load budget, 390px narrow viewport overflow checks across all 8 tabs, approval/denial/fork/diagnosis journey, and Free & Budget Gateway Studio).
+- **Playwright Chrome 159 browser E2E**: **2/2 passed** (including 8-request initial load budget, Light/Dark themes, Command Palette `Ctrl+K`, accessible `<dialog>` confirmations, synchronized Execution Debugger DAG & Trace Waterfall, zero horizontal overflow across `1280px` laptop / `768px` tablet / `390px` mobile across all 8 views, approval/denial/fork/diagnosis journey, and Free & Budget Model Gateway with real SQL usage bar chart and capability filters).
 - **Static & packaging checks**: `ruff check`, `ruff format --check`, strict `mypy packages` (61 files, 0 errors), `node --check`, `uv lock --check`, wheel builds (`agentos-client` sole dependency `pydantic`), and all 6 runnable examples verified.
 
 ### Transparent Limitations & Open Release Gates

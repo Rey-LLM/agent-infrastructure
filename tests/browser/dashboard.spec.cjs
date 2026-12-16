@@ -22,12 +22,13 @@ function startingPort(server) {
   });
 }
 
-test("connect, publish, replay, fork, approve and inspect a local report", async ({ page, browser }) => {
+test("connect, publish, replay, fork, approve, themes and multi-viewport responsive layout", async ({ page, browser }) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentos-browser-"));
   const profile = path.join(dir, "profile");
   const args = ["--data-dir", profile];
   let app;
   try {
+    fs.mkdirSync(output, { recursive: true });
     execFileSync(cli, ["init", ...args], { windowsHide: true });
     app = spawn(cli, ["serve", ...args, "--enable-ui", "--enable-artifacts", "--port", "0"], { windowsHide: true });
     const base = "http://127.0.0.1:" + await startingPort(app);
@@ -36,10 +37,10 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     }).toBe(true);
 
     const requests = [], errors = [];
-    page.on("pageerror", err => errors.push(err.name));
+    page.on("pageerror", err => errors.push(err.name + ": " + err.message));
     page.on("request", req => {
       const url = new URL(req.url());
-      if (url.origin !== base) errors.push("External request");
+      if (url.origin !== base) errors.push("External request: " + req.url());
       requests.push(url.pathname);
     });
     const byId = id => page.locator("#" + id);
@@ -48,17 +49,20 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
       await expect(page.locator(".toast")).toHaveCount(0);
       await page.screenshot({ path: path.join(output, name + ".png") });
     };
+
     await page.goto(base + "/ui");
     await expect(byId("health-pill")).toHaveText("API Ready");
     await byId("token-input").fill("invalid");
     await byId("token-input").press("Enter");
     await expect(byId("conn-status")).toHaveText("Auth failed");
     await expect(byId("token-input")).toHaveValue("");
+
     const start = requests.length;
     const token = fs.readFileSync(path.join(profile, "local.token"), "utf8").trim();
     await byId("token-input").fill(token);
     await byId("connect-btn").click();
     await expect(byId("overview-runs-list")).toHaveText("No runs yet.");
+    await expect(byId("quick-offline-demo")).toBeVisible();
     expect(requests.slice(start).sort()).toEqual([
       "/api/v1/metrics", "/api/v1/runs", "/api/v1/tools", "/api/v1/workspaces/local",
     ]);
@@ -68,13 +72,30 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
         document.querySelector("#token-input").value].some(value => value.includes(secret));
     }, token)).toBe(false);
 
-    await byId("open-studio").click();
+    // Collapsible sidebar & Command Palette (Ctrl+K)
+    await byId("sidebar-toggle").click();
+    await expect(byId("sidebar-toggle")).toHaveAttribute("aria-expanded", "false");
+    await byId("sidebar-toggle").click();
+    await expect(byId("sidebar-toggle")).toHaveAttribute("aria-expanded", "true");
+
+    await page.keyboard.press("Control+k");
+    await expect(byId("cmd-dialog")).toBeVisible();
+    await byId("cmd-input").fill("studio");
+    await byId("cmd-input").press("Enter");
+    await expect(byId("tab-editor")).toBeVisible();
+
+    // Visual Workflow Studio validation, node editing, view modes & zoom
     await byId("wf-json").fill('{"nodes":[null]}');
     await expect(byId("wf-feedback")).toContainText("16 nodes");
     await expect(byId("add-agent-btn")).toBeDisabled();
     await byId("wf-json").fill("{");
     await expect(byId("wf-feedback")).toHaveText("JSON Error");
     await byId("load-template-btn").click();
+    await page.locator('[data-studio-view="canvas"]').click();
+    await expect(byId("studio-center")).toHaveClass(/view-canvas/);
+    await page.locator('[data-studio-view="split"]').click();
+    await expect(byId("studio-center")).toHaveClass(/view-split/);
+
     const node = page.getByRole("button", { name: "Edit user-checklist" });
     await byId("wf-id").fill("../bad");
     await byId("validate-wf-btn").click();
@@ -83,25 +104,43 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await node.press("Enter");
     await expect(node).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByLabel("Node ID", { exact: true })).toHaveValue("user-checklist");
+    await byId("zoom-in-btn").click();
+    await expect(byId("canvas-coords")).toHaveText("115%");
+    await byId("zoom-reset-btn").click();
+    await expect(byId("canvas-coords")).toHaveText("100%");
     await byId("validate-wf-btn").click();
     await expect(byId("wf-feedback")).toHaveText(/^Valid /);
     await byId("publish-wf-btn").click();
+
+    // Execution Debugger & synchronized DAG selection
     await expect(byId("selected-run-title")).toContainText("succeeded");
     await expect(page.locator(".attempt")).toHaveCount(3);
     await expect(byId("run-subpanel")).toContainText("fence");
+    const miniNode = page.locator("#run-dag-canvas [role='button']").first();
+    await miniNode.click();
+    await expect(byId("selected-step-banner")).toBeVisible();
+    await expect(page.locator("tr.attempt.row-highlighted")).toHaveCount(1);
+    await page.getByRole("button", { name: "Clear node filter" }).click();
+    await expect(byId("selected-step-banner")).toBeHidden();
+
+    // Offline Replay & accessible <dialog> confirmation on Fork Run
     await byId("replay-run-btn").click();
-    await expect(page.locator("#run-subpanel .toolbar .pill")).toHaveText("match");
+    await expect(page.locator("#run-subpanel .status-inline").first()).toHaveText("match");
     await expect(page.locator(".diff-table tbody tr")).toHaveCount(3);
     await page.locator('[data-subtab="checkpoints"]').click();
     const fork = page.getByRole("button", { name: "Fork Run" }).first();
-    page.once("dialog", dialog => dialog.dismiss());
     await fork.click();
+    await expect(byId("confirm-dialog")).toBeVisible();
+    await byId("confirm-cancel-btn").click();
+    await expect(byId("confirm-dialog")).toBeHidden();
     await expect(byId("runs-count")).toHaveText("1");
-    page.once("dialog", dialog => dialog.accept());
     await fork.click();
+    await expect(byId("confirm-dialog")).toBeVisible();
+    await byId("confirm-ok-btn").click();
     await expect(byId("runs-count")).toHaveText("2");
     await expect(byId("selected-run-title")).toContainText("succeeded");
 
+    // Approval-gated publish workflow + Studio screenshot
     await tab("editor");
     await byId("wf-template").selectOption("approval_publish");
     await byId("load-template-btn").click();
@@ -112,6 +151,8 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await byId("publish-wf-btn").click();
     await expect(byId("selected-run-title")).toContainText("waiting_approval");
     await byId("review-run-btn").click();
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await capture("approvals");
     await page.getByRole("button", { name: "Approve", exact: true }).click();
     await expect.poll(async () => {
       await byId("refresh-approvals").click();
@@ -122,6 +163,11 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await tab("runs");
     await expect(byId("selected-run-title")).toContainText("succeeded");
     await capture("attempts");
+    await page.locator('[data-subtab="waterfall"]').click();
+    await expect(page.locator(".waterfall-row").first()).toBeVisible();
+    await capture("waterfall");
+
+    // Deny flow -> Failure Diagnosis screenshot
     await tab("editor");
     await byId("publish-wf-btn").click();
     await expect(byId("selected-run-title")).toContainText("waiting_approval");
@@ -135,13 +181,45 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await expect(byId("run-subpanel")).toContainText("approval_denied");
     await expect(byId("run-subpanel")).toContainText("Fork Safe Checkpoint");
     await capture("diagnosis");
+
+    // Overview Dark + Command Palette + Light Theme captures
     await tab("overview");
     await expect(byId("overview-runs-count")).toHaveText("4");
     await expect(byId("outcomes")).toContainText("failed");
     await capture("dashboard");
+
+    await page.keyboard.press("Control+k");
+    await expect(byId("cmd-dialog")).toBeVisible();
+    await capture("cmd-palette");
+    await page.keyboard.press("Escape");
+    await expect(byId("cmd-dialog")).toBeHidden();
+
+    await byId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await capture("dashboard-light");
+    await tab("editor");
+    await capture("studio-light");
+    await byId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await tab("overview");
     await page.locator("#overview-runs-list button").first().click();
     await expect(byId("selected-run-title")).toContainText("failed");
 
+    // Audit secondary views (Observability, Schedules & Memory, Security & Sandbox)
+    await tab("observability");
+    await expect(byId("traces-list")).toContainText("tool:publish_report");
+    await capture("observability");
+    await tab("schedules");
+    await expect(byId("mem-index-pill")).not.toHaveText("Qdrant: unknown");
+    await capture("schedules");
+    await tab("security");
+    await expect(byId("sandbox-summary")).toContainText("10 s");
+    await byId("sb-check-btn").click();
+    await expect(byId("sb-check-out")).toContainText("allowed");
+    await capture("security");
+
+    // Templates validation & memory replay
     await tab("editor");
     for (const template of ["conditional_branch", "multi_agent_triage", "memory_review"]) {
       await byId("wf-template").selectOption(template);
@@ -153,16 +231,27 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
     await byId("publish-wf-btn").click();
     await expect(byId("selected-run-title")).toContainText("succeeded");
     await byId("replay-run-btn").click();
-    await expect(page.locator("#run-subpanel .toolbar .pill")).toHaveText("incomplete");
+    await expect(page.locator("#run-subpanel .status-inline").first()).toHaveText("incomplete");
     await expect(byId("run-subpanel")).toContainText("uncaptured_memory");
-    await page.setViewportSize({ width: 390, height: 820 });
-    for (const name of ["editor", "runs", "approvals", "observability", "gateway", "schedules", "security", "overview"]) {
-      await tab(name);
-      await expect(byId("tab-" + name)).toBeVisible();
-      await expect(byId("tab-" + name)).not.toHaveAttribute("aria-busy", "true");
-      expect(await page.evaluate(() => document.body.scrollWidth), name).toBeLessThanOrEqual(390);
+
+    // Multi-viewport layout verification: Laptop (1280), Tablet (768), Mobile (390)
+    const allTabs = ["editor", "runs", "approvals", "observability", "gateway", "schedules", "security", "overview"];
+    for (const vp of [
+      { name: "laptop", width: 1280, height: 800, shot: false },
+      { name: "tablet", width: 768, height: 1024, shot: true },
+      { name: "mobile", width: 390, height: 820, shot: true },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      for (const t of allTabs) {
+        await tab(t);
+        await expect(byId("tab-" + t)).toBeVisible();
+        await expect(byId("tab-" + t)).not.toHaveAttribute("aria-busy", "true");
+        const sw = await page.evaluate(() => document.body.scrollWidth);
+        expect(sw, `${vp.name}:${t}`).toBeLessThanOrEqual(vp.width);
+      }
+      if (vp.shot) await capture(vp.name);
     }
-    await capture("mobile");
+
     await byId("connect-btn").click();
     await expect(byId("conn-status")).toHaveText("Disconnected");
     await expect(byId("token-input")).toHaveValue("");
@@ -177,7 +266,7 @@ test("connect, publish, replay, fork, approve and inspect a local report", async
   }
 });
 
-test("free and budget model gateway studio, discovery, explain and token preflight", async ({ page }) => {
+test("free and budget model gateway catalog, chart, discovery, explain and token preflight", async ({ page }) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentos-browser-gw-"));
   const profile = path.join(dir, "profile");
   const args = ["--data-dir", profile];
@@ -192,6 +281,30 @@ test("free and budget model gateway studio, discovery, explain and token preflig
     } else if (req.url === "/api/tags") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ models: [{ name: "llama3.2:latest" }] }));
+    } else if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          id: "chatcmpl-local-1",
+          model: "qwen2.5-local-gguf",
+          choices: [{ index: 0, message: { role: "assistant", content: "Migration and rollback checklist verified locally." }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 42, completion_tokens: 18, total_tokens: 60 },
+        }));
+      });
+    } else if (req.url === "/api/chat" && req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          model: "llama3.2",
+          message: { role: "assistant", content: "Ollama local verification succeeded." },
+          prompt_eval_count: 35,
+          eval_count: 15,
+        }));
+      });
     } else {
       res.writeHead(404);
       res.end();
@@ -200,6 +313,7 @@ test("free and budget model gateway studio, discovery, explain and token preflig
   await new Promise(resolve => mockBackend.listen(0, "127.0.0.1", resolve));
   const bport = mockBackend.address().port;
   try {
+    fs.mkdirSync(output, { recursive: true });
     execFileSync(cli, ["init", ...args], { windowsHide: true });
     fs.writeFileSync(path.join(profile, "gateway.json"), JSON.stringify({
       providers: {
@@ -220,6 +334,7 @@ test("free and budget model gateway studio, discovery, explain and token preflig
           context_tokens: 8192,
           tier: "local",
           quality_tier: "high",
+          tools: true,
           structured: true,
           price: { version: "local-zero", input_nanos: 0, output_nanos: 0 },
         },
@@ -238,6 +353,7 @@ test("free and budget model gateway studio, discovery, explain and token preflig
           context_tokens: 32768,
           tier: "premium",
           quality_tier: "high",
+          tools: true,
           price: { version: "paid", input_nanos: 5000, output_nanos: 15000 },
         },
       },
@@ -259,16 +375,30 @@ test("free and budget model gateway studio, discovery, explain and token preflig
       try { return (await fetch(base + "/health/ready")).ok; } catch { return false; }
     }).toBe(true);
 
+    // Execute two genuine loopback gateway calls so the SQL ledger and usage bar chart reflect real telemetry
+    const token = fs.readFileSync(path.join(profile, "local.token"), "utf8").trim();
+    const genResp = await fetch(base + "/api/v1/models/generate", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        route: "free-review",
+        classification: "public",
+        routing_mode: "free_only",
+        prompt: "Verify migration and rollback checklist.",
+        max_output_tokens: 128,
+      }),
+    });
+    expect(genResp.status).toBe(200);
+
     const errors = [];
-    page.on("pageerror", err => errors.push(err.name));
+    page.on("pageerror", err => errors.push(err.name + ": " + err.message));
     page.on("request", req => {
       const url = new URL(req.url());
-      if (url.origin !== base) errors.push("External request");
+      if (url.origin !== base) errors.push("External request: " + req.url());
     });
 
     const byId = id => page.locator("#" + id);
     await page.goto(base + "/ui");
-    const token = fs.readFileSync(path.join(profile, "local.token"), "utf8").trim();
     await byId("token-input").fill(token);
     await byId("connect-btn").click();
     await expect(byId("quick-offline-demo")).toBeVisible();
@@ -277,6 +407,22 @@ test("free and budget model gateway studio, discovery, explain and token preflig
     await expect(byId("gateway-state-banner")).toContainText("Model Gateway active");
     await expect(byId("gw-presets-list")).toContainText("llama.cpp Server");
 
+    // Verify real SQL ledger SVG usage bar chart rendered from the loopback call
+    await expect(byId("gw-usage-chart").locator("svg.chart-svg")).toBeVisible();
+    await expect(byId("gw-usage-chart")).toContainText("llama_cpp_local");
+    await expect(byId("gw-usage-chart")).toContainText("60 tok");
+
+    // Verify capability filter buttons on Model Catalog
+    await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(4);
+    await page.locator('[data-gw-filter="free"]').click();
+    await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(2);
+    await expect(byId("gateway-catalog-body")).not.toContainText("paid_cloud");
+    await page.locator('[data-gw-filter="tools"]').click();
+    await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(2);
+    await page.locator('[data-gw-filter="all"]').click();
+    await expect(byId("gateway-catalog-body").locator("tr")).toHaveCount(4);
+
+    // Dry-run explain, loopback discovery, and token preflight
     await byId("gw-explain-mode").selectOption("free_only");
     await byId("gw-explain-btn").click();
     await expect(byId("gw-explain-result")).toContainText("unpriced_not_free");
@@ -293,6 +439,11 @@ test("free and budget model gateway studio, discovery, explain and token preflig
 
     await expect(page.locator(".toast")).toHaveCount(0);
     await page.screenshot({ path: path.join(output, "gateway.png") });
+    await byId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.screenshot({ path: path.join(output, "gateway-light.png") });
+    await byId("theme-toggle").click();
+
     expect(errors).toEqual([]);
   } finally {
     mockBackend.close();
