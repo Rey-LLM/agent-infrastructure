@@ -13,9 +13,10 @@ uv run --locked --all-packages python examples/free-gateway/demo_local_gateway.p
 ## Option B: Connect your own local Ollama or llama.cpp server
 
 1. Copy `gateway.example.json` into your private AgentOS profile directory as `gateway.json` (on POSIX set mode `0600`; on Windows place it inside the initialized owner-only profile folder) and edit `model` to match a model loaded in Ollama (`127.0.0.1:11434`) or `llama-server` (`127.0.0.1:8080`).
-2. Start AgentOS with the Model Gateway and Dashboard enabled:
+2. Validate the private configuration offline, then start AgentOS with the gateway and dashboard enabled.
 
 ```console
+uv run --locked --all-packages agentos doctor --gateway
 uv run --locked --all-packages agentos serve --profile local --enable-gateway --enable-ui
 ```
 
@@ -23,7 +24,7 @@ uv run --locked --all-packages agentos serve --profile local --enable-gateway --
 
 ```console
 uv run --locked --all-packages agentos models presets
-uv run --locked --all-packages agentos models discover
+uv run --locked --all-packages agentos models discover --require-local
 uv run --locked --all-packages agentos models explain free-review --mode free_only
 uv run --locked --all-packages agentos models estimate --prompt "Verify migration and compatibility" --route free-review
 ```

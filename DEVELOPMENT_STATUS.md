@@ -4,11 +4,11 @@
 
 The [Ubuntu Linux isolation probe and Docker job](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49784182716) passed on `d8c39b6`. The fixed probe gives no runtime execution permission. RC2 retains schema `0011_schedule_cron_and_indexes` and the current UI. Gateway changes cover admission performance, local discovery, cold starts and route validation before tool dispatch. Use `agentos doctor --gateway` for offline validation and `agentos models discover --require-local` against a running gateway.
 
-Local Windows verification passed 96 focused provider, SDK, CLI and profile checks, two final CLI checks and 51 disposable PostgreSQL/Qdrant tests. A local 24B model on LM Studio completed [the example](examples/free-gateway/workflow.json) using 344 tokens and one zero-priced call. Restart preserved its checkpoint and rejected another call with HTTP 429. No public model traffic was used. Next, validate the release distributions and full hosted matrix.
+Local Windows verification passed 188 offline tests on Python 3.12.16 (53 deselected) plus 51 disposable PostgreSQL/Qdrant tests. A local 24B model on LM Studio completed [the example](examples/free-gateway/workflow.json) using 344 tokens and one zero-priced call. Restart preserved its checkpoint and rejected another call with HTTP 429. No public model traffic was used. Both Playwright scenarios passed in Chrome 159. The RC2 wheels and sdists were built from the Docker allow-list and verified with a clean Windows installation and offline demo. See the [RC2 release notes](docs/releases/v0.1.0rc2.md) and [Actions run for application commit 1538ff6](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128).
 
-## Candidate follow-up
+## Earlier deployment work
 
-Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. [Ubuntu Compose](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49783795768) passed the full deployment and restart check. The next check is the fixed Linux isolation probe. Both local sandbox policy tests passed, and the Linux probe correctly skipped on Windows. No runtime executor is enabled. Migration head remains `0011_schedule_cron_and_indexes`.
+Starting from `157615f`, the Linux Compose CI lane builds the images, migrates a disposable PostgreSQL volume, checks readiness, 401 and signed workspace access, then repeats after restart. Static checks and the focused container and sandbox tests passed locally. [Ubuntu Compose](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49783795768) passed the full deployment and restart check. The subsequent Linux probe passed. Both local sandbox policy tests passed, and the Linux probe correctly skipped on Windows. No runtime executor is enabled. Migration head remains `0011_schedule_cron_and_indexes`.
 
 ## Release candidate checks on 2026-12-16
 
@@ -50,7 +50,7 @@ Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group d
 - [Local Web Dashboard and Visual DAG Studio](docs/dashboard.md) (`--enable-ui`) serves a zero-CDN control plane at `/ui` under strict CSP (`script-src 'self'; style-src 'self'; frame-ancestors 'none'`).
 - [Deployment and operations](docs/deployment.md) support hosted PostgreSQL + JWT/RBAC mode (`--profile hosted --hosted-config`), atomic `agentos db backup`/`restore` with SHA-256 verification, hardened non-root `Dockerfile`, and `docker-compose.yml`.
 
-## Verification
+## Historical RC1 verification
 
 Commands below ran locally on Windows x64 with CPython 3.12.16 and 3.13.18, SQLite 3.55.0, disposable PostgreSQL 17, Qdrant, Node 26.15, and Chrome 159.
 
@@ -65,4 +65,4 @@ Commands below ran locally on Windows x64 with CPython 3.12.16 and 3.13.18, SQLi
 
 ## Open gates and next task
 
-Next, run the [Compose evaluation recipe](docs/deployment.md) on a Docker Engine host, including health, unauthorized access and restart checks. No local Docker engine or WSL Linux distribution was available. Verify the final commit in CI when hosted execution is authorized. Remaining gates include the disabled Linux sandbox, macOS testing and authorized remote-provider smoke. See [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Next, test cancellation and process-tree cleanup on a dedicated Linux host under aggregate CPU, memory and PID limits before considering a runtime sandbox. Keep untrusted execution disabled. Native ARM64, macOS, additional browser engines and authorized remote-provider checks remain open. See the [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).

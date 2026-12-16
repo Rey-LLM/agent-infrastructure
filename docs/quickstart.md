@@ -1,6 +1,25 @@
 # Local API quick start
 
-The foundation is verified on Windows x64. Install uv and the repository's managed Python, then use the PowerShell example below from the checkout. Use a folder on a local ACL-capable fixed drive, with an existing parent. Passing no `--data-dir` selects `~/.agentos`.
+Install uv and run the commands from the repository root. The client and server must have matching versions. Use separate processes for the server and API client.
+
+## Ubuntu
+
+```bash
+uv python install 3.12.16
+uv sync --locked --all-packages --group dev
+profile="$(mktemp -d)/profile"
+printf 'Disposable profile %s\n' "$profile"
+uv run --locked --all-packages agentos init --data-dir "$profile"
+uv run --locked --all-packages agentos doctor --data-dir "$profile"
+uv run --locked --all-packages agentos demo --data-dir "$profile"
+uv run --locked --all-packages agentos serve --data-dir "$profile" --enable-ui
+```
+
+Open `http://127.0.0.1:8765/ui` and use the token from `local.token` in that profile. Keep it out of logs and shell history. With an existing profile, use the same directory for every command. The profile directory must be owner-only and regular profile files must be private. For Docker, use the [Compose guide](deployment.md).
+
+## Windows PowerShell
+
+Use a folder on a local ACL-capable fixed drive, with an existing parent. Passing no `--data-dir` selects `~/.agentos`.
 
 ```powershell
 uv python install 3.12.16

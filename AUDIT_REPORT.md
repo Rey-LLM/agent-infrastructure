@@ -1,5 +1,17 @@
 # Engineering audit
 
+## RC2 follow-up on 16 December 2026
+
+| Issue | Change and evidence |
+| --- | --- |
+| A step could invoke a tool before rejecting a missing gateway, unknown route or forbidden public memory use. | Validate the route before invoking the broker. The HTTP regression checks that a denied step retains a stopped audit record with no dispatch timestamp. This cannot preclude later provider or balance failures. |
+| A local model could hit a 30-second socket timeout or 35-second step timeout before the configured route deadline. | Use the remaining local route deadline for reads and allow the worker at least five seconds of overhead. The real LM Studio run used a 90-second route. It did not measure a 90-second cold start. |
+| Normal rate checks copied the whole window and summed it per request. A cooldown could end while insufficient tokens had expired. | Track ordered holds and a rolling total. Update it on settlement, rollback and expiry. Test out-of-order admission, late settlement and expiry of multiple holds. |
+| Discovery probed the wrong URL behind a path prefix, truncated identifiers before comparing and ignored models after entry 100. | Match full names across the byte-bounded response, preserve the endpoint prefix, accept Ollama model aliases and flag malformed payloads. The display list stays bounded. |
+| The bubblewrap builder allowed direct calls without policy validation. Network isolation depended on a permissive policy flag. | Validate before building, require no network, drop capabilities, limit scratch space and mount a narrower system tree read-only. The fixed Linux test grants no runtime execution access. |
+
+For a local Windows microbenchmark, 1,000 successful `Breaker.check_state` calls with 10,000 active holds took a median **320.46 ms** on `cf25961` and **0.27 ms** on RC2 over three trials. Each hold used ten tokens at time 1. The check at time 20 requested 32 tokens with RPM 20,000 and TPM 200,000. This measures only the admission check. Provider latency, SQL and the blocked path are excluded.
+
 ## Release candidate review on 2026-12-16
 
 The Gemini handoff reported **19** issues. Its detailed report against the code present at `8af0cc3` actually contains **24** numbered findings. The table uses the original identifiers so all can be checked without publishing private session logs. These are engineering findings of varying severity. Several describe related symptoms. No separate list identifies which 19 the summary counted.
@@ -79,7 +91,7 @@ At 390 CSS pixels the original overview body measured 428 pixels. The browser te
 
 The original Compose service supplied PostgreSQL and JWT environment variables but launched a loopback SQLite process with no initialized profile. Its separate vector container was never selected. The hosted launcher had no CLI path for provisioning workspaces, accepted ignored local options, and used a readiness check that specifically required a workspace named `local`.
 
-The [hosted runbook](docs/deployment.md) now separates an explicit transactional migration job from the serving process. The disposable PostgreSQL test creates another empty database, provisions the same named workspace twice, launches the packaged CLI on a real loopback port and checks readiness, authenticated access and unknown tenant denial. JWT checks include short HS256 rejection and RSA public key verification. The Compose recipe removes the unused vector service, mounts a non-secret identity example and limits port publishing to loopback. Docker is unavailable here. YAML checks do not validate image construction, networking, volume permissions or runtime health.
+The [hosted runbook](docs/deployment.md) now separates an explicit transactional migration job from the serving process. The disposable PostgreSQL test creates another empty database, provisions the same named workspace twice, launches the packaged CLI on a real loopback port and checks readiness, authenticated access and unknown tenant denial. JWT checks include short HS256 rejection and RSA public key verification. The Compose recipe removes the unused vector service, mounts a non-secret identity example and limits port publishing to loopback. The later RC2 Ubuntu Compose job checks the built images, migration, port binding, readiness, authenticated access and API restart.
 
 ## Schedule concurrency and latency
 

@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f855a.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab.svg" alt="Python 3.12 | 3.13">
-  <a href="docs/releases/v0.1.0rc1.md"><img src="https://img.shields.io/badge/release-v0.1.0rc1-d97706.svg" alt="Release: v0.1.0rc1"></a>
+  <a href="docs/releases/v0.1.0rc2.md"><img src="https://img.shields.io/badge/release-v0.1.0rc2-d97706.svg" alt="Release: v0.1.0rc2"></a>
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Rey-LLM/agent-infrastructure/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/client%20deps-pydantic%20only-0d9488.svg" alt="agentos-client dependency: pydantic only">
 </p>
@@ -29,9 +29,9 @@
 
 ## Overview
 
-**AgentOS v0.1.0rc1** runs Python agent workflows locally with SQLite or in hosted mode with PostgreSQL and JWT authentication. It records each node attempt, human decision and checkpoint so you can inspect a failed run and choose where to resume. The built-in demo needs no model credentials.
+**AgentOS v0.1.0rc2** runs Python agent workflows locally with SQLite or in hosted mode with PostgreSQL and JWT authentication. It records each node attempt, human decision and checkpoint so you can inspect a failed run and choose where to resume. The built-in demo needs no model credentials.
 
-This is a **release candidate** for evaluation. See [release notes](docs/releases/v0.1.0rc1.md) and [verification and open gates](RELEASE_READINESS.md) before deployment.
+This is a **release candidate** for evaluation. See [release notes](docs/releases/v0.1.0rc2.md) and [verification and open gates](RELEASE_READINESS.md) before deployment.
 
 ---
 
@@ -50,7 +50,7 @@ This is a **release candidate** for evaluation. See [release notes](docs/release
 
 ## Quick Start (Zero API Credits Required)
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the repository root.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the repository root. If you installed uv with Python on Windows and it is missing from PATH, replace `uv` with `py -3.13 -m uv`. Both packages must have the same version. The locked sync installs them together.
 
 ```console
 uv python install 3.12.16
@@ -59,6 +59,8 @@ uv run --locked --all-packages agentos init --profile local
 uv run --locked --all-packages agentos doctor --profile local
 uv run --locked --all-packages agentos demo --profile local
 ```
+
+If port 8765 is busy when starting the server, add `--port 0` to `agentos serve`. Use the printed port for the UI and pass `--url http://127.0.0.1:<port>` to client commands.
 
 A fresh local profile produces output like this.
 
@@ -107,11 +109,11 @@ Opt in with `--enable-gateway` and a private `gateway.json` inside your profile 
 
 For priced models the gateway reserves the input cost of the full context window plus the cost of the requested output before dispatch. An estimate may be smaller than the required hold. Provider request and token limits apply per gateway process. SQL workspace limits apply across workers. Missing usage or abrupt termination can leave a hold in place.
 
-With the gateway enabled, inspect routes and usage from the CLI.
+Before starting the server, run `uv run --locked --all-packages agentos doctor --gateway` to check the private file offline. Then start `agentos serve --enable-gateway` and use a second terminal for these checks. The [local model guide](docs/model-gateway.md) covers model IDs, endpoint paths and cold starts.
 
 ```console
 uv run --locked --all-packages agentos models presets     # Browse Ollama, llama.cpp, OpenRouter :free, Groq, Gemini templates
-uv run --locked --all-packages agentos models discover    # Safe loopback-only model discovery (skips remote hosts)
+uv run --locked --all-packages agentos models discover --require-local  # Fail if no configured local model is listed
 uv run --locked --all-packages agentos models explain free-review --mode free_only
 uv run --locked --all-packages agentos models health      # Circuit state, 429 hits, Retry-After cooldowns, recent RPM
 uv run --locked --all-packages agentos models analytics   # Workspace SQL requests, fallbacks, tokens, nanodollars
@@ -251,7 +253,7 @@ Every example below runs locally without paid API keys:
 
 ## Documentation Index
 
-- **Project & Release**: [v0.1.0rc1 Release Notes](docs/releases/v0.1.0rc1.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DESIGN.md](DESIGN.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Project & Release**: [v0.1.0rc2 Release Notes](docs/releases/v0.1.0rc2.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DESIGN.md](DESIGN.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Guides & Operations**: [Local Quick Start](docs/quickstart.md) · [Hosted Deployment & Backups](docs/deployment.md) · [Local Performance Measurements](docs/performance.md)
 - **Subsystems**: [Free & Budget Model Gateway](docs/model-gateway.md) · [Memory & Session State](docs/memory.md) · [Tool Broker, Plugins & MCP](docs/tool-broker.md) · [Approvals, Artifacts & Sandbox](docs/security/approvals.md) · [Evaluations, Tracing & Analytics](docs/observability.md) · [Checkpoints, Replay, Flight Recorder & Schedules](docs/recovery-and-scheduling.md) · [Python SDK & CLI](docs/sdk-and-cli.md) · [Web Dashboard & Browser Tests](docs/dashboard.md)
 - **Security & Community**: [Threat Model](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
@@ -260,26 +262,28 @@ Every example below runs locally without paid API keys:
 
 ## Verified Capabilities & Transparent Limitations
 
-### Local release checks on 16 December 2026
+### Release checks on 16 December 2026
 
 | Check | Result |
 | --- | --- |
-| Windows offline suite | 184 passed on each of CPython 3.12.16 and 3.13.18 |
+| Windows offline suite | 188 passed on Python 3.12.16 |
+| Linux and Windows | [GitHub Actions](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128) covers Python 3.12.16 and 3.13.18, plus a Linux bubblewrap probe |
+| Docker Compose on Ubuntu | Built the images, migrated PostgreSQL and checked readiness, anonymous denial and signed workspace access before and after restart |
 | Disposable PostgreSQL 17 and Qdrant | 51 passed, including lease recovery, tenant isolation and budget accounting |
 | Chrome 159 | Both Playwright journeys passed across desktop and narrow layouts |
 | Real local inference | One 24B model call through LM Studio completed the review workflow. The next request after restart returned `429 budget_exhausted` under a one-call cap. |
 | Distribution | Both wheels installed in a fresh environment. Profile initialization, diagnostics and the demo passed. |
 
-See [release readiness](RELEASE_READINESS.md) for the exact scope, follow-up checks and earlier GitHub Actions run.
+See [release readiness](RELEASE_READINESS.md) for the exact scope, follow-up checks and GitHub Actions results.
 
 ### Transparent Limitations & Open Release Gates
 
-AgentOS is currently a **release candidate (`v0.1.0rc1`)** with no claimed external production adoption. The following boundaries remain explicitly open before `v0.1.0` GA (see [RELEASE_READINESS.md](RELEASE_READINESS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md)):
+AgentOS is currently a **release candidate (`v0.1.0rc2`)** with no claimed external production adoption. The following boundaries remain explicitly open before `v0.1.0` GA (see [RELEASE_READINESS.md](RELEASE_READINESS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md)):
 
 1. **Guardrails have limits.** Models can follow malicious instructions in retrieved content. Secret detection is heuristic. Review inputs and exported records before sharing them.
 2. **Untrusted code execution remains disabled (fail-closed).** `PolicyEnforcedSandbox` validates commands, paths, timeouts, and network flags and constructs Linux isolation arguments, but always returns `sandbox_unavailable` until a real Linux isolation executor is implemented and verified on Linux.
 3. **Live paid model providers are opt-in and not called in automated CI.** Automated gateway tests use synthetic local HTTP fixtures so zero paid API spend occurs without explicit operator authorization (`AGENTOS_LIVE_SMOKE=enabled`).
-4. **Container and platform checks remain open.** Compose configuration validation and Linux wheel resolution passed. The image build, container startup, final Linux revision and macOS remain unverified.
+4. **Deployment scope.** Ubuntu CI exercises the Compose evaluation stack. macOS, native ARM64 execution and production deployment are unverified.
 5. **Vector embeddings.** Built-in `TermEmbeddings` uses deterministic 128-dimensional word hashing for offline reproducibility rather than neural semantic embeddings.
 
 ---
@@ -289,7 +293,7 @@ AgentOS is currently a **release candidate (`v0.1.0rc1`)** with no claimed exter
 We welcome bug reports, security reviews, and pull requests. High-impact, self-contained contributor opportunities include:
 
 - **Linux sandbox executor**: implement and test the Linux `bwrap`/namespace execution backend behind `PolicyEnforcedSandbox` with CPU, memory, PID, filesystem, and network isolation verification.
-- **Cross-platform & container verification**: test Linux/macOS CLI workflows and Docker Compose hosted deployments on a Docker host.
+- **Platform coverage**. Test native ARM64 and macOS installation, operation and recovery.
 - **Local & open-weight model presets / evaluators**: expand loopback discovery, structured output adapters, or practical offline regression evaluation suites.
 - **Browser & accessibility testing**: extend `tests/browser/` Playwright coverage to Firefox/WebKit and keyboard-only workflows.
 

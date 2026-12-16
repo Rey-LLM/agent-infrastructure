@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.0rc2
+
+- Verify the PostgreSQL-backed Compose stack on Ubuntu, including migration, a non-root read-only API, authentication and restart.
+- Harden Linux bubblewrap arguments and exercise a fixed isolation probe. Untrusted code execution remains disabled.
+- Reject unavailable or forbidden model routes before invoking workflow tools. Allow local reads to use the configured route deadline.
+- Keep running token totals, calculate when enough rate-limit capacity returns, preserve custom discovery prefixes and detect malformed catalogs.
+- Add offline `doctor --gateway`, opt-in `models discover --require-local` and actionable local startup diagnostics. Upgrade the client and server together. No database migration is needed from RC1.
+
+## RC1 follow-up
 
 ### Release candidate corrections
 
