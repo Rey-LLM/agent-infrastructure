@@ -11,7 +11,7 @@ import pytest
 from agentos import AgentOSClient, AgentOSError
 from agentos.agents import AgentTemplateInstantiateRequest, PlaygroundTurnRequest
 from agentos.teams import TeamRunRequest
-from test_local_foundation import cli, server
+from test_local_foundation import cli, server, write_private_json
 
 pytestmark = pytest.mark.orchestration
 
@@ -69,35 +69,33 @@ def test_all_eight_templates_offline_demo_and_local_model_mode(tmp_path: Path) -
     profile = tmp_path / "tpl_profile"
     try:
         assert cli("init", "--data-dir", str(profile)).returncode == 0
-        (profile / "gateway.json").write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "local_coder": {
-                            "family": "llama_cpp",
-                            "model": "qwen2.5-coder-7b",
-                            "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
-                            "context_tokens": 8192,
-                            "tier": "local",
-                            "quality_tier": "standard",
-                            "streaming": False,
-                            "structured": True,
-                            "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
-                        }
-                    },
-                    "routes": {
-                        "local-dev": {
-                            "classification": "local",
-                            "default_mode": "local_only",
-                            "candidates": ["local_coder"],
-                        }
-                    },
-                    "max_calls": 20,
-                    "max_tokens": 100000,
-                    "max_cost_nanos": 0,
-                }
-            ),
-            encoding="utf-8",
+        write_private_json(
+            profile / "gateway.json",
+            {
+                "providers": {
+                    "local_coder": {
+                        "family": "llama_cpp",
+                        "model": "qwen2.5-coder-7b",
+                        "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
+                        "context_tokens": 8192,
+                        "tier": "local",
+                        "quality_tier": "standard",
+                        "streaming": False,
+                        "structured": True,
+                        "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+                    }
+                },
+                "routes": {
+                    "local-dev": {
+                        "classification": "local",
+                        "default_mode": "local_only",
+                        "candidates": ["local_coder"],
+                    }
+                },
+                "max_calls": 20,
+                "max_tokens": 100000,
+                "max_cost_nanos": 0,
+            },
         )
 
         with server(profile, tmp_path / "tpl.log", "--enable-gateway", "--enable-ui") as port:

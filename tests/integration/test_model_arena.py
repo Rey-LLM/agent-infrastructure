@@ -12,7 +12,7 @@ import pytest
 from agentos import AgentOSClient, AgentOSError
 from agentos.arena import ArenaCandidateSpec, ArenaRunRequest
 from agentos.models import ObjectSpec, ToolSpec
-from test_local_foundation import cli, server
+from test_local_foundation import cli, server, write_private_json
 
 pytestmark = pytest.mark.providers
 
@@ -111,61 +111,59 @@ def test_model_arena_measured_comparison_paid_block_structured_and_tools(tmp_pat
     profile = tmp_path / "arena_profile"
     try:
         assert cli("init", "--data-dir", str(profile)).returncode == 0
-        (profile / "gateway.json").write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "fast_local": {
-                            "family": "llama_cpp",
-                            "model": "fast-local",
-                            "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
-                            "context_tokens": 8192,
-                            "tier": "local",
-                            "quality_tier": "standard",
-                            "tools": True,
-                            "structured": True,
-                            "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
-                        },
-                        "slow_local": {
-                            "family": "llama_cpp",
-                            "model": "slow-local",
-                            "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
-                            "context_tokens": 8192,
-                            "tier": "local",
-                            "quality_tier": "high",
-                            "tools": True,
-                            "structured": True,
-                            "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
-                        },
-                        "paid_cloud": {
-                            "family": "openai",
-                            "model": "gpt-4.1",
-                            "secret_env": "AGENTOS_KEY_ARENA_NEVER_USED",
-                            "context_tokens": 32768,
-                            "tier": "premium",
-                            "quality_tier": "high",
-                            "tools": True,
-                            "structured": True,
-                            "price": {
-                                "version": "paid",
-                                "input_nanos": 5000,
-                                "output_nanos": 15000,
-                            },
+        write_private_json(
+            profile / "gateway.json",
+            {
+                "providers": {
+                    "fast_local": {
+                        "family": "llama_cpp",
+                        "model": "fast-local",
+                        "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
+                        "context_tokens": 8192,
+                        "tier": "local",
+                        "quality_tier": "standard",
+                        "tools": True,
+                        "structured": True,
+                        "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+                    },
+                    "slow_local": {
+                        "family": "llama_cpp",
+                        "model": "slow-local",
+                        "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
+                        "context_tokens": 8192,
+                        "tier": "local",
+                        "quality_tier": "high",
+                        "tools": True,
+                        "structured": True,
+                        "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+                    },
+                    "paid_cloud": {
+                        "family": "openai",
+                        "model": "gpt-4.1",
+                        "secret_env": "AGENTOS_KEY_ARENA_NEVER_USED",
+                        "context_tokens": 32768,
+                        "tier": "premium",
+                        "quality_tier": "high",
+                        "tools": True,
+                        "structured": True,
+                        "price": {
+                            "version": "paid",
+                            "input_nanos": 5000,
+                            "output_nanos": 15000,
                         },
                     },
-                    "routes": {
-                        "arena-mix": {
-                            "classification": "public",
-                            "default_mode": "configured",
-                            "candidates": ["fast_local", "slow_local", "paid_cloud"],
-                        }
-                    },
-                    "max_calls": 30,
-                    "max_tokens": 200000,
-                    "max_cost_nanos": 500_000_000,
-                }
-            ),
-            encoding="utf-8",
+                },
+                "routes": {
+                    "arena-mix": {
+                        "classification": "public",
+                        "default_mode": "configured",
+                        "candidates": ["fast_local", "slow_local", "paid_cloud"],
+                    }
+                },
+                "max_calls": 30,
+                "max_tokens": 200000,
+                "max_cost_nanos": 500_000_000,
+            },
         )
 
         # Without --enable-gateway -> fails closed with 503 gateway_unavailable

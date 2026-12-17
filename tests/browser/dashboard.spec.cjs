@@ -375,7 +375,8 @@ test("free and budget model gateway catalog, chart, discovery, explain and token
   try {
     fs.mkdirSync(output, { recursive: true });
     execFileSync(cli, ["init", ...args], { windowsHide: true });
-    fs.writeFileSync(path.join(profile, "gateway.json"), JSON.stringify({
+    const gwPath = path.join(profile, "gateway.json");
+    fs.writeFileSync(gwPath, JSON.stringify({
       providers: {
         ollama_local: {
           family: "ollama",
@@ -427,7 +428,8 @@ test("free and budget model gateway catalog, chart, discovery, explain and token
       max_calls: 50,
       max_tokens: 200000,
       max_cost_nanos: 0,
-    }));
+    }), { mode: 0o600 });
+    if (process.platform !== "win32") fs.chmodSync(gwPath, 0o600);
 
     app = spawn(cli, ["serve", ...args, "--enable-ui", "--enable-gateway", "--port", "0"], { windowsHide: true });
     const base = "http://127.0.0.1:" + await startingPort(app);
@@ -617,7 +619,8 @@ test("agent studio, playground streaming, templates, multi-agent teams, and mode
   try {
     fs.mkdirSync(output, { recursive: true });
     execFileSync(cli, ["init", ...args], { windowsHide: true });
-    fs.writeFileSync(path.join(profile, "gateway.json"), JSON.stringify({
+    const gwPath = path.join(profile, "gateway.json");
+    fs.writeFileSync(gwPath, JSON.stringify({
       providers: {
         llama_cpp_local: {
           family: "llama_cpp",
@@ -669,7 +672,8 @@ test("agent studio, playground streaming, templates, multi-agent teams, and mode
       max_calls: 100,
       max_tokens: 400000,
       max_cost_nanos: 0,
-    }));
+    }), { mode: 0o600 });
+    if (process.platform !== "win32") fs.chmodSync(gwPath, 0o600);
 
     app = spawn(cli, ["serve", ...args, "--enable-ui", "--enable-gateway", "--port", "0"], { windowsHide: true });
     const base = "http://127.0.0.1:" + await startingPort(app);

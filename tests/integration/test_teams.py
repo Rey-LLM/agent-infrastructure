@@ -9,7 +9,7 @@ import pytest
 from agentos import AgentOSClient, AgentOSError
 from agentos.agents import AgentSpec
 from agentos.teams import TeamRunRequest, TeamSpec
-from test_local_foundation import cli, server
+from test_local_foundation import cli, server, write_private_json
 
 pytestmark = pytest.mark.orchestration
 
@@ -303,33 +303,31 @@ def test_teams_all_six_patterns_context_isolation_approvals_and_recovery(tmp_pat
 def test_team_enforces_no_paid_policy_across_members(tmp_path: Path) -> None:
     profile = tmp_path / "teams_policy"
     assert cli("init", "--data-dir", str(profile)).returncode == 0
-    (profile / "gateway.json").write_text(
-        json.dumps(
-            {
-                "providers": {
-                    "paid_remote": {
-                        "family": "openai",
-                        "model": "gpt-4.1",
-                        "secret_env": "AGENTOS_KEY_UNUSED_TEAM",
-                        "context_tokens": 32768,
-                        "tier": "premium",
-                        "quality_tier": "high",
-                        "price": {"version": "paid", "input_nanos": 5000, "output_nanos": 15000},
-                    }
-                },
-                "routes": {
-                    "public-paid": {
-                        "classification": "public",
-                        "default_mode": "quality_first",
-                        "candidates": ["paid_remote"],
-                    }
-                },
-                "max_calls": 10,
-                "max_tokens": 100000,
-                "max_cost_nanos": 500_000_000,
-            }
-        ),
-        encoding="utf-8",
+    write_private_json(
+        profile / "gateway.json",
+        {
+            "providers": {
+                "paid_remote": {
+                    "family": "openai",
+                    "model": "gpt-4.1",
+                    "secret_env": "AGENTOS_KEY_UNUSED_TEAM",
+                    "context_tokens": 32768,
+                    "tier": "premium",
+                    "quality_tier": "high",
+                    "price": {"version": "paid", "input_nanos": 5000, "output_nanos": 15000},
+                }
+            },
+            "routes": {
+                "public-paid": {
+                    "classification": "public",
+                    "default_mode": "quality_first",
+                    "candidates": ["paid_remote"],
+                }
+            },
+            "max_calls": 10,
+            "max_tokens": 100000,
+            "max_cost_nanos": 500_000_000,
+        },
     )
 
     with server(profile, tmp_path / "tp.log", "--enable-gateway") as port:

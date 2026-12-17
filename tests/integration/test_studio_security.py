@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,7 +18,10 @@ from agentos_server.api import create_app
 from agentos_server.auth import HostedIdentityConfig
 from agentos_server.broker import ToolRegistry
 from agentos_server.database import migrate, postgres_engine, sqlite_engine, storage, workspaces
+from agentos_server.profile import LocalProfile, LocalProfileError
+from agentos_server.providers.config import load_config
 from agentos_server.teams import TeamRepository
+from test_local_foundation import write_private_json
 from test_operations_deployment import _make_jwt
 from test_postgres_foundation import postgres_url as postgres_url
 
@@ -312,6 +317,36 @@ async def test_unauthorized_tool_pin_rejection_and_cancel_flag_cleanup(tmp_path:
         assert status == "failed" and meta["error_code"] == "tool_denied"
         assert traces[0].state == "denied"
         assert runtime._cancel_flags == {}
+
+
+def test_private_gateway_json_permissions_regression(tmp_path: Path) -> None:
+    """Verify write_private_json enforces 0o600 gateway.json and POSIX fails closed on 0o644."""
+    profile_dir = tmp_path / "perm_profile"
+    profile = LocalProfile.resolve(profile_dir)
+    profile.ensure_directory(create=True)
+    payload = {
+        "providers": {
+            "local_zero": {
+                "family": "llama_cpp",
+                "model": "test-local",
+                "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+                "context_tokens": 4096,
+                "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+            }
+        },
+        "routes": {"default": {"classification": "local", "candidates": ["local_zero"]}},
+        "max_calls": 10,
+        "max_tokens": 10000,
+        "max_cost_nanos": 0,
+    }
+    gw_path = write_private_json(profile_dir / "gateway.json", payload)
+    loaded = load_config(profile)
+    assert "default" in loaded.routes
+    if os.name != "nt":
+        assert stat.S_IMODE(gw_path.stat().st_mode) == 0o600
+        gw_path.chmod(0o644)
+        with pytest.raises(LocalProfileError):
+            load_config(profile)
 
 
 @pytest.mark.requires_services

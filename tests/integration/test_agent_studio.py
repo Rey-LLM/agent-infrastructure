@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from agentos import AgentOSClient, AgentOSError
 from agentos.agents import AgentSpec, PlaygroundTurnRequest
-from test_local_foundation import cli, get, server
+from test_local_foundation import cli, get, server, write_private_json
 
 pytestmark = pytest.mark.orchestration
 
@@ -192,55 +192,53 @@ def test_agent_studio_gateway_inference_paid_guard_and_memory_egress_block(tmp_p
     profile = tmp_path / "gw_studio"
     try:
         assert cli("init", "--data-dir", str(profile)).returncode == 0
-        (profile / "gateway.json").write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "local_fast": {
-                            "family": "llama_cpp",
-                            "model": "qwen-local-7b",
-                            "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
-                            "context_tokens": 8192,
-                            "tier": "local",
-                            "quality_tier": "standard",
-                            "tools": True,
-                            "structured": True,
-                            "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
-                        },
-                        "paid_remote": {
-                            "family": "openai",
-                            "model": "gpt-4.1",
-                            "secret_env": "AGENTOS_KEY_PAID_UNUSED",
-                            "context_tokens": 32768,
-                            "tier": "premium",
-                            "quality_tier": "high",
-                            "tools": True,
-                            "structured": True,
-                            "price": {
-                                "version": "paid",
-                                "input_nanos": 5000,
-                                "output_nanos": 15000,
-                            },
+        write_private_json(
+            profile / "gateway.json",
+            {
+                "providers": {
+                    "local_fast": {
+                        "family": "llama_cpp",
+                        "model": "qwen-local-7b",
+                        "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
+                        "context_tokens": 8192,
+                        "tier": "local",
+                        "quality_tier": "standard",
+                        "tools": True,
+                        "structured": True,
+                        "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+                    },
+                    "paid_remote": {
+                        "family": "openai",
+                        "model": "gpt-4.1",
+                        "secret_env": "AGENTOS_KEY_PAID_UNUSED",
+                        "context_tokens": 32768,
+                        "tier": "premium",
+                        "quality_tier": "high",
+                        "tools": True,
+                        "structured": True,
+                        "price": {
+                            "version": "paid",
+                            "input_nanos": 5000,
+                            "output_nanos": 15000,
                         },
                     },
-                    "routes": {
-                        "local-dev": {
-                            "classification": "local",
-                            "default_mode": "local_only",
-                            "candidates": ["local_fast"],
-                        },
-                        "public-paid": {
-                            "classification": "public",
-                            "default_mode": "quality_first",
-                            "candidates": ["paid_remote"],
-                        },
+                },
+                "routes": {
+                    "local-dev": {
+                        "classification": "local",
+                        "default_mode": "local_only",
+                        "candidates": ["local_fast"],
                     },
-                    "max_calls": 20,
-                    "max_tokens": 100000,
-                    "max_cost_nanos": 500_000_000,
-                }
-            ),
-            encoding="utf-8",
+                    "public-paid": {
+                        "classification": "public",
+                        "default_mode": "quality_first",
+                        "candidates": ["paid_remote"],
+                    },
+                },
+                "max_calls": 20,
+                "max_tokens": 100000,
+                "max_cost_nanos": 500_000_000,
+            },
         )
 
         with server(profile, tmp_path / "gw.log", "--enable-gateway") as port:

@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -13,6 +14,21 @@ from agentos_server.database import verify_sqlite_version
 from agentos_server.profile import LocalProfileError
 
 pytestmark = pytest.mark.foundation
+
+
+def write_private_json(path: Path, payload: object) -> Path:
+    """Write a JSON config file with owner-only permissions (0o600 on POSIX)."""
+    encoded = json.dumps(payload).encode("utf-8")
+    if os.name == "nt":
+        path.write_bytes(encoded)
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, encoded)
+        finally:
+            os.close(fd)
+        path.chmod(0o600)
+    return path
 
 
 def cli(*args: str) -> subprocess.CompletedProcess[str]:

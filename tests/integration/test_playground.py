@@ -15,7 +15,7 @@ from agentos.agents import (
     PlaygroundSessionCreate,
     PlaygroundTurnRequest,
 )
-from test_local_foundation import cli, server
+from test_local_foundation import cli, server, write_private_json
 
 pytestmark = pytest.mark.orchestration
 
@@ -215,34 +215,32 @@ def test_playground_live_sse_streaming_with_local_model_gateway(tmp_path: Path) 
     profile = tmp_path / "pg_stream_gw"
     try:
         assert cli("init", "--data-dir", str(profile)).returncode == 0
-        (profile / "gateway.json").write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "local_stream": {
-                            "family": "llama_cpp",
-                            "model": "qwen2.5-stream",
-                            "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
-                            "context_tokens": 8192,
-                            "tier": "local",
-                            "quality_tier": "standard",
-                            "streaming": True,
-                            "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
-                        }
-                    },
-                    "routes": {
-                        "local-chat": {
-                            "classification": "local",
-                            "default_mode": "local_only",
-                            "candidates": ["local_stream"],
-                        }
-                    },
-                    "max_calls": 20,
-                    "max_tokens": 100000,
-                    "max_cost_nanos": 0,
-                }
-            ),
-            encoding="utf-8",
+        write_private_json(
+            profile / "gateway.json",
+            {
+                "providers": {
+                    "local_stream": {
+                        "family": "llama_cpp",
+                        "model": "qwen2.5-stream",
+                        "endpoint": f"http://127.0.0.1:{bport}/v1/chat/completions",
+                        "context_tokens": 8192,
+                        "tier": "local",
+                        "quality_tier": "standard",
+                        "streaming": True,
+                        "price": {"version": "zero", "input_nanos": 0, "output_nanos": 0},
+                    }
+                },
+                "routes": {
+                    "local-chat": {
+                        "classification": "local",
+                        "default_mode": "local_only",
+                        "candidates": ["local_stream"],
+                    }
+                },
+                "max_calls": 20,
+                "max_tokens": 100000,
+                "max_cost_nanos": 0,
+            },
         )
 
         with server(profile, tmp_path / "gw_stream.log", "--enable-gateway") as port:
