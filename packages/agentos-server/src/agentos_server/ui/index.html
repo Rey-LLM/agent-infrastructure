@@ -86,6 +86,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v8H6l-3.5 2.5V3zM5.5 6.5h5M5.5 8.8h3.5"/></svg>
           <span class="nav-text">Playground</span>
         </button>
+        <button class="nav-item" data-tab="teams" title="Multi-Agent Teams">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="11" cy="5" r="2"/><path d="M1.8 12.8c.5-2 1.7-3 3.2-3s2.7 1 3.2 3M8 12.8c.5-2 1.7-3 3.2-3s2.7 1 3.2 3"/></svg>
+          <span class="nav-text">Agent Teams</span>
+        </button>
         <button class="nav-item" data-tab="editor" title="Visual Workflow Studio">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="4.5" height="4" rx="1"/><rect x="10" y="9.5" width="4.5" height="4" rx="1"/><path d="M6 4.5h2.5v7H10M10.5 4h3.5M12.25 2.25v3.5"/></svg>
           <span class="nav-text">Workflow Studio</span>
@@ -491,6 +495,115 @@
               </div>
             </div>
           </aside>
+        </div>
+      </section>
+
+      <!-- MULTI-AGENT TEAMS -->
+      <section id="tab-teams" class="panel" aria-label="Multi-Agent Teams">
+        <div class="view-bar">
+          <div>
+            <h1>Multi-Agent Teams</h1>
+            <p class="view-sub">Assemble bounded specialist teams with explicit delegation, context isolation, shared budgets, and durable recovery.</p>
+          </div>
+          <div class="toolbar">
+            <button id="refresh-teams" class="btn btn-sm" type="button">Refresh</button>
+            <button id="tm-save-btn" class="btn btn-primary btn-sm" type="button">Save Team</button>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <div class="pane">
+            <div class="pane-head">
+              <h2>Team designer</h2>
+              <span id="tm-feedback" class="mono small muted">Ready</span>
+            </div>
+            <div class="form-stack pane-pad">
+              <div class="form-grid">
+                <div class="field-group">
+                  <label class="field-label" for="tm-id">Team ID</label>
+                  <input id="tm-id" class="mono" type="text" value="review-squad" placeholder="team_id">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-name">Team name</label>
+                  <input id="tm-name" type="text" value="Research &amp; Review Squad" placeholder="Team name">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-pattern">Collaboration pattern</label>
+                  <select id="tm-pattern">
+                    <option value="supervisor_specialist">supervisor_specialist</option>
+                    <option value="sequential">sequential</option>
+                    <option value="parallel">parallel</option>
+                    <option value="researcher_reviewer" selected>researcher_reviewer</option>
+                    <option value="developer_tester">developer_tester</option>
+                    <option value="planner_executor">planner_executor</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-isolation">Context isolation</label>
+                  <select id="tm-isolation">
+                    <option value="handoff_only">handoff_only (structured handoff)</option>
+                    <option value="isolated">isolated (task only)</option>
+                    <option value="shared_read_only">shared_read_only</option>
+                    <option value="shared_scoped">shared_scoped (key-scoped writes)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-grid">
+                <div class="field-group">
+                  <label class="field-label" for="tm-max-calls">Max team calls</label>
+                  <input id="tm-max-calls" class="mono" type="number" min="1" max="32" value="8">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-max-tokens">Max team tokens</label>
+                  <input id="tm-max-tokens" class="mono" type="number" min="256" max="2000000" value="16384">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-max-depth">Max delegation depth</label>
+                  <input id="tm-max-depth" class="mono" type="number" min="1" max="6" value="3">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tm-max-handoffs">Max handoffs</label>
+                  <input id="tm-max-handoffs" class="mono" type="number" min="1" max="24" value="10">
+                </div>
+              </div>
+
+              <div class="toolbar">
+                <label class="check-inline"><input id="tm-approval" type="checkbox"><span>Require human approval before finalizing</span></label>
+                <label class="check-inline"><input id="tm-allow-paid" type="checkbox"><span>Allow paid models across team</span></label>
+              </div>
+
+              <div class="pane-subhead">
+                <h3>Team members (minimum 2 saved agents)</h3>
+                <button id="tm-add-member-btn" class="btn btn-xs" type="button">+ Add Member</button>
+              </div>
+              <div id="tm-members-list" class="form-stack"></div>
+
+              <div class="pane-subhead"><h3>Delegation topology preview</h3></div>
+              <svg id="tm-topology-svg" viewBox="0 0 560 120" class="dag-svg mini-svg" role="img" aria-label="Team delegation topology"></svg>
+            </div>
+          </div>
+
+          <div class="pane">
+            <div class="pane-head">
+              <h2>Saved teams &amp; execution</h2>
+              <span id="tm-runs-count" class="mono small muted">0 runs</span>
+            </div>
+            <div class="form-stack pane-pad">
+              <div id="tm-saved-list" class="ledger-list compact-pane">
+                <div class="empty-inline">Save a team on the left or instantiate the Multi-Agent Project Planner template.</div>
+              </div>
+              <div class="pane-subhead"><h3>Run selected team</h3></div>
+              <div class="toolbar">
+                <select id="tm-run-select" aria-label="Team to run"></select>
+                <button id="tm-run-btn" class="btn btn-primary btn-sm" type="button">Run Team</button>
+              </div>
+              <textarea id="tm-task-input" class="code-editor tiny-editor" aria-label="Team task" placeholder="Describe the task to delegate across the team...">Produce a migration and rollback verification plan and review any missing gaps.</textarea>
+              <div class="pane-subhead"><h3>Team runs &amp; structured handoffs</h3></div>
+              <div id="tm-runs-list" class="ledger-list compact-pane"></div>
+              <div id="tm-run-detail" class="form-stack"></div>
+            </div>
+          </div>
         </div>
       </section>
 

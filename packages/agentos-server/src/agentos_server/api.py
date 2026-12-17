@@ -79,6 +79,14 @@ from agentos.security import (
     SandboxPolicyView,
     SandboxStatus,
 )
+from agentos.teams import (
+    TeamApprovalDecision,
+    TeamRevision,
+    TeamRunRequest,
+    TeamRunView,
+    TeamSpec,
+    TeamSummary,
+)
 from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
 from agentos.workflows import (
     PortableWorkflowBundle,
@@ -153,6 +161,14 @@ from agentos_server.run_repository import RunRejected, RunRepository
 from agentos_server.sandbox import PolicyEnforcedSandbox, SandboxRequest
 from agentos_server.scheduler import RunKey, now_ms
 from agentos_server.security import ApprovalError, ApprovalRepository, ArtifactRepository
+from agentos_server.teams import (
+    TeamError,
+    TeamOrchestrator,
+    TeamRepository,
+    TeamRunRepository,
+    canonical_team_spec,
+    validate_delegation_graph,
+)
 from agentos_server.templates import (
     builtin_templates,
     export_workflow_bundle,
@@ -260,6 +276,8 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
                 AgentSpec,
                 PortableAgentBundle,
                 PlaygroundTurnRequest,
+                TeamSpec,
+                TeamRunRequest,
                 StatePatch,
                 MemoryWrite,
                 EvalSuiteRequest,
@@ -320,6 +338,7 @@ def create_app(
     index = Qdrant(qdrant_port) if qdrant_port else None
     gateway = ModelGateway(engine, config) if config is not None else None
     agent_runtime = AgentRuntime(engine, registry, gateway, index)
+    team_orchestrator = TeamOrchestrator(engine, agent_runtime)
 
     wake_worker = asyncio.Event()
 
@@ -1250,6 +1269,173 @@ def create_app(
             return await PlaygroundRepository(db, scope.workspace_id, scope.actor_id).build_report(
                 session_id
             )
+
+    # Multi-Agent Teams endpoints
+    @app.exception_handler(TeamError)
+    async def team_error(request: Request, exc: TeamError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.post(
+        "/api/v1/teams/{team_id}/validate",
+        response_model=TeamRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": TeamSpec.model_json_schema()}},
+            }
+        },
+    )
+    async def validate_team(
+        request: Request,
+        team_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRevision:
+        spec = await read_json(request, TeamSpec)
+        validate_delegation_graph(spec)
+        rev_hash, _ = canonical_team_spec(spec)
+        async with engine.connect() as db:
+            ts = await now_ms(db)
+        return TeamRevision(
+            team_id=team_id,
+            revision=rev_hash,
+            version=0,
+            created_by=scope.actor_id,
+            created_at=ts,
+            spec=spec,
+        )
+
+    @app.post(
+        "/api/v1/teams/{team_id}/revisions",
+        response_model=TeamRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": TeamSpec.model_json_schema()}},
+            }
+        },
+    )
+    async def publish_team(
+        request: Request,
+        response: Response,
+        team_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRevision:
+        spec = await read_json(request, TeamSpec)
+        async with engine.begin() as db:
+            rev, created = await TeamRepository(db, scope.workspace_id).publish(
+                team_id, spec, actor_id=scope.actor_id, request_id=request.state.request_id
+            )
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = f"/api/v1/teams/{team_id}/revisions/{rev.revision}"
+        return rev
+
+    @app.get("/api/v1/teams", response_model=list[TeamSummary])
+    async def list_teams(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[TeamSummary]:
+        async with engine.connect() as db:
+            return await TeamRepository(db, scope.workspace_id).list_teams(limit=limit)
+
+    @app.get("/api/v1/teams/{team_id}/revisions/{revision}", response_model=TeamRevision)
+    async def get_team_revision(
+        team_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRevision:
+        async with engine.connect() as db:
+            rev = await TeamRepository(db, scope.workspace_id).get(team_id, revision)
+        if rev is None:
+            raise Denial(404, "not_found", "Team revision not found")
+        return rev
+
+    @app.post(
+        "/api/v1/team-runs",
+        response_model=TeamRunView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": TeamRunRequest.model_json_schema()}},
+            }
+        },
+    )
+    async def run_team(
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRunView:
+        keys = request.headers.getlist("idempotency-key")
+        if len(keys) != 1 or IDEMPOTENCY_KEY.fullmatch(keys[0]) is None:
+            raise Denial(422, "invalid_idempotency_key", "Supply one valid Idempotency-Key header")
+        body = await read_json(request, TeamRunRequest)
+        view, created = await team_orchestrator.admit_and_run(
+            workspace_id=scope.workspace_id,
+            actor_id=scope.actor_id,
+            idempotency_key=keys[0],
+            request=body,
+            request_id=request.state.request_id,
+        )
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = f"/api/v1/team-runs/{view.id}"
+        return view
+
+    @app.get("/api/v1/team-runs", response_model=list[TeamRunView])
+    async def list_team_runs(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[TeamRunView]:
+        async with engine.connect() as db:
+            return await TeamRunRepository(db, scope.workspace_id).list_runs(limit=limit)
+
+    @app.get("/api/v1/team-runs/{run_id}", response_model=TeamRunView)
+    async def get_team_run(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRunView:
+        async with engine.connect() as db:
+            view = await TeamRunRepository(db, scope.workspace_id).get(run_id)
+        if view is None:
+            raise Denial(404, "not_found", "Team run not found")
+        return view
+
+    @app.post("/api/v1/team-runs/{run_id}/cancel", response_model=TeamRunView)
+    async def cancel_team_run(
+        run_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRunView:
+        return await team_orchestrator.cancel_run(scope.workspace_id, run_id)
+
+    @app.post(
+        "/api/v1/team-runs/{run_id}/approve",
+        response_model=TeamRunView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": TeamApprovalDecision.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def approve_team_run(
+        run_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRunView:
+        body = await read_json(request, TeamApprovalDecision)
+        return await team_orchestrator.decide_approval(
+            scope.workspace_id, scope.actor_id, run_id, body, request.state.request_id
+        )
+
+    @app.post("/api/v1/team-runs/{run_id}/resume", response_model=TeamRunView)
+    async def resume_team_run(
+        run_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> TeamRunView:
+        return await team_orchestrator.resume_run(
+            scope.workspace_id, scope.actor_id, run_id, request.state.request_id
+        )
 
     @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
     async def list_approvals(

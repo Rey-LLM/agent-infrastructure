@@ -172,6 +172,10 @@
     pgSelectedTurnId: null,
     pgActiveTurnId: null,
     pgAbort: null,
+    teams: [],
+    teamRuns: [],
+    teamDraftMembers: [],
+    selectedTeamRunId: null,
     selectedArtifact: null,
     lastSessionRev: 0,
     cmdIndex: 0,
@@ -3265,12 +3269,358 @@
     }
   }
 
+  // MULTI-AGENT TEAMS LOGIC
+  const TEAM_ROLES_BY_PATTERN = {
+    supervisor_specialist: ["supervisor", "specialist"],
+    sequential: ["worker", "worker"],
+    parallel: ["specialist", "specialist"],
+    researcher_reviewer: ["researcher", "reviewer"],
+    developer_tester: ["developer", "tester"],
+    planner_executor: ["planner", "executor"],
+  };
+  const ALL_TEAM_ROLES = ["supervisor", "specialist", "researcher", "reviewer", "developer", "tester", "planner", "executor", "worker"];
+
+  function renderTeamTopologySvg() {
+    const svg = $("tm-topology-svg");
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const members = state.teamDraftMembers;
+    if (!members.length) return;
+    const pattern = $("tm-pattern").value;
+    addArrowMarker(svg, "tm-arrow", "var(--node-edge)");
+    const w = 540;
+    const h = 112;
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    const count = members.length;
+    const coords = members.map((m, i) => {
+      if (pattern === "parallel") {
+        return { x: 195, y: 10 + i * Math.max(28, Math.floor(88 / Math.max(1, count))) };
+      }
+      const stepX = count > 1 ? Math.min(165, Math.floor((w - 150) / (count - 1))) : 0;
+      return { x: 14 + i * stepX, y: 34 };
+    });
+
+    for (let i = 0; i < members.length - 1; i++) {
+      if (pattern === "parallel") break;
+      const a = coords[i];
+      const b = coords[i + 1];
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", String(a.x + 122));
+      line.setAttribute("y1", String(a.y + 20));
+      line.setAttribute("x2", String(b.x));
+      line.setAttribute("y2", String(b.y + 20));
+      line.setAttribute("stroke", "var(--node-edge)");
+      line.setAttribute("stroke-width", "1.4");
+      line.setAttribute("marker-end", "url(#tm-arrow)");
+      svg.appendChild(line);
+    }
+
+    members.forEach((m, i) => {
+      const p = coords[i];
+      const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("x", String(p.x));
+      rect.setAttribute("y", String(p.y));
+      rect.setAttribute("width", "122");
+      rect.setAttribute("height", "40");
+      rect.setAttribute("rx", "4");
+      rect.setAttribute("fill", "var(--node-bg)");
+      rect.setAttribute("stroke", i === 0 ? "var(--accent)" : "var(--border-strong)");
+      rect.setAttribute("stroke-width", "1.2");
+      svg.appendChild(rect);
+      const t1 = document.createElementNS(SVG_NS, "text");
+      t1.setAttribute("x", String(p.x + 8));
+      t1.setAttribute("y", String(p.y + 16));
+      t1.setAttribute("fill", "var(--text)");
+      t1.setAttribute("font-size", "10");
+      t1.setAttribute("font-weight", "600");
+      t1.setAttribute("font-family", "var(--font-mono)");
+      t1.textContent = (m.member_id || "member").slice(0, 16);
+      svg.appendChild(t1);
+      const t2 = document.createElementNS(SVG_NS, "text");
+      t2.setAttribute("x", String(p.x + 8));
+      t2.setAttribute("y", String(p.y + 31));
+      t2.setAttribute("fill", "var(--text-secondary)");
+      t2.setAttribute("font-size", "9.5");
+      t2.textContent = m.role;
+      svg.appendChild(t2);
+    });
+  }
+
+  function renderTeamMemberRows() {
+    const box = $("tm-members-list");
+    box.replaceChildren();
+    state.teamDraftMembers.forEach((mem, idx) => {
+      const row = document.createElement("div");
+      row.className = "team-member-row";
+
+      const idIn = document.createElement("input");
+      idIn.type = "text";
+      idIn.className = "mono";
+      idIn.value = mem.member_id;
+      idIn.setAttribute("aria-label", "Member ID " + (idx + 1));
+      idIn.addEventListener("input", () => {
+        mem.member_id = idIn.value.trim();
+        renderTeamTopologySvg();
+      });
+
+      const agSel = document.createElement("select");
+      agSel.setAttribute("aria-label", "Agent for member " + (idx + 1));
+      if (!state.agents.length) {
+        const o = document.createElement("option");
+        o.value = mem.agent_id || "";
+        o.textContent = mem.agent_id || "(save an agent first)";
+        agSel.appendChild(o);
+      } else {
+        state.agents.forEach((a) => {
+          const o = document.createElement("option");
+          o.value = a.agent_id;
+          o.textContent = a.name + " (" + a.agent_id + ")";
+          if (a.agent_id === mem.agent_id) o.selected = true;
+          agSel.appendChild(o);
+        });
+        if (!mem.agent_id && state.agents[0]) mem.agent_id = state.agents[0].agent_id;
+      }
+      agSel.addEventListener("change", () => { mem.agent_id = agSel.value; });
+
+      const roleSel = document.createElement("select");
+      roleSel.setAttribute("aria-label", "Role for member " + (idx + 1));
+      ALL_TEAM_ROLES.forEach((r) => {
+        const o = document.createElement("option");
+        o.value = r;
+        o.textContent = r;
+        if (r === mem.role) o.selected = true;
+        roleSel.appendChild(o);
+      });
+      roleSel.addEventListener("change", () => {
+        mem.role = roleSel.value;
+        renderTeamTopologySvg();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn btn-danger btn-xs";
+      delBtn.type = "button";
+      delBtn.textContent = "Remove";
+      delBtn.disabled = state.teamDraftMembers.length <= 2;
+      delBtn.addEventListener("click", () => {
+        state.teamDraftMembers.splice(idx, 1);
+        renderTeamMemberRows();
+        renderTeamTopologySvg();
+      });
+
+      row.append(idIn, agSel, roleSel, delBtn);
+      box.appendChild(row);
+    });
+    renderTeamTopologySvg();
+  }
+
+  function renderTeamRunDetail(run) {
+    const box = $("tm-run-detail");
+    box.replaceChildren();
+    if (!run) return;
+    const head = document.createElement("div");
+    head.className = "toolbar";
+    head.append(
+      statusIndicator(run.status),
+      tagInline(run.execution_mode),
+      tagInline(run.calls_used + "/" + run.budget_calls_limit + " calls"),
+      tagInline(run.tokens_used + "/" + run.budget_tokens_limit + " tok")
+    );
+    if (run.status === "waiting_approval") {
+      const ok = document.createElement("button");
+      ok.className = "btn btn-primary btn-xs";
+      ok.type = "button";
+      ok.textContent = "Approve";
+      ok.addEventListener("click", async () => {
+        try {
+          const updated = await api("POST", "/api/v1/team-runs/" + run.id + "/approve", { decision: "approve" });
+          toast("Approved team run", "ok");
+          await refreshTeams();
+          renderTeamRunDetail(updated);
+        } catch (err) { toast(err.message, "err"); }
+      });
+      const no = document.createElement("button");
+      no.className = "btn btn-danger btn-xs";
+      no.type = "button";
+      no.textContent = "Deny";
+      no.addEventListener("click", async () => {
+        try {
+          const updated = await api("POST", "/api/v1/team-runs/" + run.id + "/approve", { decision: "deny", reason: "Denied by reviewer" });
+          toast("Denied team run", "ok");
+          await refreshTeams();
+          renderTeamRunDetail(updated);
+        } catch (err) { toast(err.message, "err"); }
+      });
+      head.append(ok, no);
+    } else if (run.status === "failed" || run.status === "cancelled") {
+      const resBtn = document.createElement("button");
+      resBtn.className = "btn btn-xs";
+      resBtn.type = "button";
+      resBtn.textContent = "Resume Checkpoint";
+      resBtn.addEventListener("click", async () => {
+        try {
+          const updated = await api("POST", "/api/v1/team-runs/" + run.id + "/resume");
+          toast("Resumed team run: " + updated.status, updated.status === "succeeded" ? "ok" : "err");
+          await refreshTeams();
+          renderTeamRunDetail(updated);
+        } catch (err) { toast(err.message, "err"); }
+      });
+      head.appendChild(resBtn);
+    }
+    box.appendChild(head);
+
+    if (run.handoffs && run.handoffs.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "data-table data-table-compact";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      ["#", "Handoff", "Role", "Depth", "Status", "Duration"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      run.handoffs.forEach((h) => {
+        const tr = document.createElement("tr");
+        const cells = [
+          String(h.seq),
+          h.from_member + " -> " + h.to_member,
+          h.role,
+          String(h.depth),
+          null,
+          (h.elapsed_ms || 0) + " ms",
+        ];
+        cells.forEach((c, idx) => {
+          const td = document.createElement("td");
+          if (idx === 4) td.appendChild(statusIndicator(h.status));
+          else {
+            td.className = idx === 2 ? "muted" : "mono";
+            td.textContent = c;
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
+    }
+
+    const pre = document.createElement("pre");
+    pre.className = "code-box";
+    pre.textContent = run.final_output || (run.error_code ? "Error: " + run.error_code : JSON.stringify(run.shared_context, null, 2));
+    box.appendChild(pre);
+  }
+
+  async function refreshTeams() {
+    const [agents, teams, runs] = await Promise.all([
+      api("GET", "/api/v1/agents"),
+      api("GET", "/api/v1/teams"),
+      api("GET", "/api/v1/team-runs"),
+    ]);
+    state.agents = agents;
+    state.teams = teams;
+    state.teamRuns = runs;
+
+    if (!state.teamDraftMembers.length) {
+      const roles = TEAM_ROLES_BY_PATTERN[$("tm-pattern").value] || ["researcher", "reviewer"];
+      state.teamDraftMembers = roles.map((r, idx) => ({
+        member_id: r + "-" + (idx + 1),
+        agent_id: (agents[idx] || agents[0] || {}).agent_id || "",
+        role: r,
+      }));
+    }
+    renderTeamMemberRows();
+
+    const sList = $("tm-saved-list");
+    const runSel = $("tm-run-select");
+    const prevSel = runSel.value;
+    sList.replaceChildren();
+    runSel.replaceChildren();
+    if (!teams.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No teams saved yet. Add >=2 saved agents on the left and click Save Team.";
+      sList.appendChild(e);
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "No teams saved";
+      runSel.appendChild(o);
+    } else {
+      teams.forEach((t) => {
+        const o = document.createElement("option");
+        o.value = t.team_id + "|" + t.revision;
+        o.textContent = t.name + " (" + t.pattern + " · v" + t.version + ")";
+        runSel.appendChild(o);
+
+        const row = document.createElement("div");
+        row.className = "ledger-row";
+        const meta = document.createElement("div");
+        meta.className = "ledger-meta";
+        const tt = document.createElement("span");
+        tt.className = "ledger-title";
+        tt.textContent = t.name;
+        const sb = document.createElement("span");
+        sb.className = "ledger-sub mono";
+        sb.textContent = t.team_id + " · " + t.pattern + " · " + t.member_count + " members · " + t.context_isolation;
+        meta.append(tt, sb);
+        row.append(meta, tagInline("v" + t.version));
+        sList.appendChild(row);
+      });
+      if (prevSel && Array.from(runSel.options).some((o) => o.value === prevSel)) runSel.value = prevSel;
+    }
+
+    $("tm-runs-count").textContent = runs.length + " run(s)";
+    const rList = $("tm-runs-list");
+    rList.replaceChildren();
+    if (!runs.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No team runs yet.";
+      rList.appendChild(e);
+      $("tm-run-detail").replaceChildren();
+      return;
+    }
+    runs.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "ledger-row";
+      const meta = document.createElement("div");
+      meta.className = "ledger-meta";
+      const tt = document.createElement("span");
+      tt.className = "ledger-title mono";
+      tt.textContent = r.team_id + " (" + r.id.slice(0, 8) + ")";
+      const sb = document.createElement("span");
+      sb.className = "ledger-sub mono";
+      sb.textContent = r.handoffs.length + " handoffs · " + r.calls_used + " calls · " + r.tokens_used + " tok";
+      meta.append(tt, sb);
+      const right = document.createElement("div");
+      right.className = "toolbar";
+      right.appendChild(statusIndicator(r.status));
+      const viewBtn = document.createElement("button");
+      viewBtn.className = "btn btn-xs";
+      viewBtn.type = "button";
+      viewBtn.textContent = "Inspect";
+      viewBtn.addEventListener("click", () => {
+        state.selectedTeamRunId = r.id;
+        renderTeamRunDetail(r);
+      });
+      right.appendChild(viewBtn);
+      row.append(meta, right);
+      rList.appendChild(row);
+    });
+    const active = runs.find((r) => r.id === state.selectedTeamRunId) || runs[0];
+    if (active) renderTeamRunDetail(active);
+  }
+
   let currentTab = "overview";
   let loading = 0;
   const loaders = {
     overview: refreshOverview,
     agents: refreshAgentStudio,
     playground: refreshPlayground,
+    teams: refreshTeams,
     editor: refreshWorkflows,
     runs: () => Promise.all([refreshRuns(), state.selectedRunId && inspectRun(state.selectedRunId)]),
     approvals: refreshApprovals,
@@ -3331,6 +3681,7 @@
       { label: "Go to Visual Workflow Studio", group: "nav", run: () => openTab("editor") },
       { label: "Go to Agent Studio (No-Code Builder)", group: "nav", run: () => openTab("agents") },
       { label: "Go to Agent Playground (Streaming Chat)", group: "nav", run: () => openTab("playground") },
+      { label: "Go to Multi-Agent Teams", group: "nav", run: () => openTab("teams") },
       { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
       { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
       { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
@@ -3775,6 +4126,89 @@
       URL.revokeObjectURL(url);
       toast("Exported SHA-256 report (" + report.sha256.slice(0, 10) + ")", "ok");
     } catch (err) { toast(err.message, "err"); }
+  });
+
+  // Multi-Agent Teams actions
+  $("tm-pattern").addEventListener("change", () => {
+    const roles = TEAM_ROLES_BY_PATTERN[$("tm-pattern").value] || ["worker", "worker"];
+    state.teamDraftMembers.forEach((m, i) => {
+      if (roles[i]) m.role = roles[i];
+    });
+    renderTeamMemberRows();
+  });
+  $("tm-add-member-btn").addEventListener("click", () => {
+    if (state.teamDraftMembers.length >= 8) return toast("Teams support up to 8 members.", "err");
+    const defaultRole = $("tm-pattern").value === "supervisor_specialist" ? "specialist" : "worker";
+    state.teamDraftMembers.push({
+      member_id: defaultRole + "-" + (state.teamDraftMembers.length + 1),
+      agent_id: (state.agents[0] && state.agents[0].agent_id) || "",
+      role: defaultRole,
+    });
+    renderTeamMemberRows();
+  });
+  $("tm-save-btn").addEventListener("click", async () => {
+    try {
+      const tid = $("tm-id").value.trim();
+      if (!/^[a-z0-9_-]{1,64}$/.test(tid)) throw new Error("Invalid team_id.");
+      if (state.teamDraftMembers.length < 2) throw new Error("Add at least 2 team members.");
+      const members = state.teamDraftMembers.map((m) => {
+        if (!m.agent_id) throw new Error("Select a saved agent for every member.");
+        return {
+          member_id: m.member_id,
+          agent_id: m.agent_id,
+          role: m.role,
+          can_delegate_to: [],
+          context_keys_read: [],
+          context_keys_write: $("tm-isolation").value === "shared_scoped" ? [m.member_id] : [],
+          max_steps: 3,
+        };
+      });
+      const spec = {
+        schema_version: 1,
+        name: $("tm-name").value.trim() || tid,
+        description: "Multi-agent team (" + $("tm-pattern").value + ")",
+        pattern: $("tm-pattern").value,
+        members,
+        context_isolation: $("tm-isolation").value,
+        require_approval_on_final: $("tm-approval").checked,
+        allow_paid: $("tm-allow-paid").checked,
+        budget: {
+          max_total_calls: Number($("tm-max-calls").value) || 8,
+          max_total_tokens: Number($("tm-max-tokens").value) || 16384,
+          max_total_cost_nanos: $("tm-allow-paid").checked ? 100000000 : 0,
+          max_delegation_depth: Number($("tm-max-depth").value) || 3,
+          max_handoffs: Number($("tm-max-handoffs").value) || 10,
+          timeout_seconds: 120,
+        },
+      };
+      const rev = await api("POST", "/api/v1/teams/" + tid + "/revisions", spec);
+      $("tm-feedback").textContent = "Saved v" + rev.version;
+      toast("Saved team " + rev.team_id + " v" + rev.version, "ok");
+      await refreshTeams();
+    } catch (err) {
+      $("tm-feedback").textContent = "Error";
+      toast(err.message, "err");
+    }
+  });
+  $("tm-run-btn").addEventListener("click", async () => {
+    $("tm-run-btn").disabled = true;
+    try {
+      const sel = $("tm-run-select").value;
+      if (!sel) throw new Error("Save a team first.");
+      const [tid, rev] = sel.split("|");
+      const task = $("tm-task-input").value.trim();
+      if (!task) throw new Error("Enter a task for the team.");
+      const run = await api("POST", "/api/v1/team-runs", {
+        team_id: tid,
+        team_revision: rev,
+        task,
+      }, { "Idempotency-Key": randomKey("team") });
+      state.selectedTeamRunId = run.id;
+      toast("Team run " + run.status + " (" + run.handoffs.length + " handoffs)", run.status === "succeeded" ? "ok" : "err");
+      await refreshTeams();
+      renderTeamRunDetail(run);
+    } catch (err) { toast(err.message, "err"); }
+    finally { $("tm-run-btn").disabled = false; }
   });
 
   // Visual Workflow Studio actions

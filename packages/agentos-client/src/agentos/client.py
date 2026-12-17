@@ -82,6 +82,14 @@ from agentos.security import (
     SandboxPolicyView,
     SandboxStatus,
 )
+from agentos.teams import (
+    TeamApprovalDecision,
+    TeamRevision,
+    TeamRunRequest,
+    TeamRunView,
+    TeamSpec,
+    TeamSummary,
+)
 from agentos.tools import McpServerSummary, ToolManifest, ToolOperation
 from agentos.workflows import (
     PortableWorkflowBundle,
@@ -837,6 +845,71 @@ class AgentOSClient:
         data = self._request_bytes("GET", f"/api/v1/playground/sessions/{session_id}/report")
         return self._parse(PlaygroundReport, data)
 
+    # Multi-Agent Teams
+    def validate_team(self, team_id: str, spec: TeamSpec | dict[str, Any]) -> TeamRevision:
+        data = self._request_bytes(
+            "POST", f"/api/v1/teams/{team_id}/validate", body=self._encode_json(spec)
+        )
+        return self._parse(TeamRevision, data)
+
+    def publish_team(self, team_id: str, spec: TeamSpec | dict[str, Any]) -> TeamRevision:
+        data = self._request_bytes(
+            "POST", f"/api/v1/teams/{team_id}/revisions", body=self._encode_json(spec)
+        )
+        return self._parse(TeamRevision, data)
+
+    def list_teams(self, *, limit: int = 100) -> list[TeamSummary]:
+        data = self._request_bytes("GET", "/api/v1/teams", query={"limit": str(limit)})
+        return self._parse_list(TeamSummary, data)
+
+    def get_team(self, team_id: str, revision: str) -> TeamRevision:
+        data = self._request_bytes("GET", f"/api/v1/teams/{team_id}/revisions/{revision}")
+        return self._parse(TeamRevision, data)
+
+    def run_team(
+        self,
+        request: TeamRunRequest | dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> TeamRunView:
+        key = idempotency_key or uuid4().hex
+        data = self._request_bytes(
+            "POST",
+            "/api/v1/team-runs",
+            body=self._encode_json(request),
+            headers={"Idempotency-Key": key},
+        )
+        return self._parse(TeamRunView, data)
+
+    def list_team_runs(self, *, limit: int = 50) -> list[TeamRunView]:
+        data = self._request_bytes("GET", "/api/v1/team-runs", query={"limit": str(limit)})
+        return self._parse_list(TeamRunView, data)
+
+    def get_team_run(self, run_id: str) -> TeamRunView:
+        data = self._request_bytes("GET", f"/api/v1/team-runs/{run_id}")
+        return self._parse(TeamRunView, data)
+
+    def cancel_team_run(self, run_id: str) -> TeamRunView:
+        data = self._request_bytes("POST", f"/api/v1/team-runs/{run_id}/cancel")
+        return self._parse(TeamRunView, data)
+
+    def approve_team_run(
+        self,
+        run_id: str,
+        decision: Literal["approve", "deny"],
+        *,
+        reason: str | None = None,
+    ) -> TeamRunView:
+        body = TeamApprovalDecision(decision=decision, reason=reason)
+        data = self._request_bytes(
+            "POST", f"/api/v1/team-runs/{run_id}/approve", body=self._encode_json(body)
+        )
+        return self._parse(TeamRunView, data)
+
+    def resume_team_run(self, run_id: str) -> TeamRunView:
+        data = self._request_bytes("POST", f"/api/v1/team-runs/{run_id}/resume")
+        return self._parse(TeamRunView, data)
+
 
 class AsyncAgentOSClient:
     """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
@@ -1164,3 +1237,39 @@ class AsyncAgentOSClient:
 
     async def export_playground_report(self, session_id: str) -> PlaygroundReport:
         return await asyncio.to_thread(self._sync.export_playground_report, session_id)
+
+    async def validate_team(self, team_id: str, spec: TeamSpec | dict[str, Any]) -> TeamRevision:
+        return await asyncio.to_thread(self._sync.validate_team, team_id, spec)
+
+    async def publish_team(self, team_id: str, spec: TeamSpec | dict[str, Any]) -> TeamRevision:
+        return await asyncio.to_thread(self._sync.publish_team, team_id, spec)
+
+    async def list_teams(self, *, limit: int = 100) -> list[TeamSummary]:
+        return await asyncio.to_thread(self._sync.list_teams, limit=limit)
+
+    async def get_team(self, team_id: str, revision: str) -> TeamRevision:
+        return await asyncio.to_thread(self._sync.get_team, team_id, revision)
+
+    async def run_team(
+        self, request: TeamRunRequest | dict[str, Any], *, idempotency_key: str | None = None
+    ) -> TeamRunView:
+        return await asyncio.to_thread(
+            self._sync.run_team, request, idempotency_key=idempotency_key
+        )
+
+    async def list_team_runs(self, *, limit: int = 50) -> list[TeamRunView]:
+        return await asyncio.to_thread(self._sync.list_team_runs, limit=limit)
+
+    async def get_team_run(self, run_id: str) -> TeamRunView:
+        return await asyncio.to_thread(self._sync.get_team_run, run_id)
+
+    async def cancel_team_run(self, run_id: str) -> TeamRunView:
+        return await asyncio.to_thread(self._sync.cancel_team_run, run_id)
+
+    async def approve_team_run(
+        self, run_id: str, decision: Literal["approve", "deny"], *, reason: str | None = None
+    ) -> TeamRunView:
+        return await asyncio.to_thread(self._sync.approve_team_run, run_id, decision, reason=reason)
+
+    async def resume_team_run(self, run_id: str) -> TeamRunView:
+        return await asyncio.to_thread(self._sync.resume_team_run, run_id)

@@ -803,6 +803,20 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   margin: 0;
 }
 
+.team-member-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+@media (max-width: 640px) {
+  .team-member-row { grid-template-columns: 1fr; }
+}
+
 /* MODALS (COMMAND PALETTE & CONFIRMATION) */
 .modal-dialog {
   padding: 0;
