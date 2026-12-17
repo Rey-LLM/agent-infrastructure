@@ -22,6 +22,9 @@ from agentos.agents import (
     AgentRevision,
     AgentSpec,
     AgentSummary,
+    AgentTemplateInstantiateRequest,
+    AgentTemplateInstantiateResult,
+    AgentTemplateView,
     PlaygroundApprovalRequest,
     PlaygroundReport,
     PlaygroundSessionCreate,
@@ -910,6 +913,24 @@ class AgentOSClient:
         data = self._request_bytes("POST", f"/api/v1/team-runs/{run_id}/resume")
         return self._parse(TeamRunView, data)
 
+    # Agent Templates
+    def list_agent_templates(self) -> list[AgentTemplateView]:
+        data = self._request_bytes("GET", "/api/v1/agent-templates")
+        return self._parse_list(AgentTemplateView, data)
+
+    def instantiate_agent_template(
+        self,
+        template_id: str,
+        request: AgentTemplateInstantiateRequest | dict[str, Any] | None = None,
+    ) -> AgentTemplateInstantiateResult:
+        payload = request if request is not None else AgentTemplateInstantiateRequest()
+        data = self._request_bytes(
+            "POST",
+            f"/api/v1/agent-templates/{template_id}/instantiate",
+            body=self._encode_json(payload),
+        )
+        return self._parse(AgentTemplateInstantiateResult, data)
+
 
 class AsyncAgentOSClient:
     """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
@@ -1273,3 +1294,13 @@ class AsyncAgentOSClient:
 
     async def resume_team_run(self, run_id: str) -> TeamRunView:
         return await asyncio.to_thread(self._sync.resume_team_run, run_id)
+
+    async def list_agent_templates(self) -> list[AgentTemplateView]:
+        return await asyncio.to_thread(self._sync.list_agent_templates)
+
+    async def instantiate_agent_template(
+        self,
+        template_id: str,
+        request: AgentTemplateInstantiateRequest | dict[str, Any] | None = None,
+    ) -> AgentTemplateInstantiateResult:
+        return await asyncio.to_thread(self._sync.instantiate_agent_template, template_id, request)

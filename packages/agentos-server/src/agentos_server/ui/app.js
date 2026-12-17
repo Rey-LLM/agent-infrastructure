@@ -3614,6 +3614,152 @@
     if (active) renderTeamRunDetail(active);
   }
 
+  // AGENT TEMPLATES LOGIC
+  function updateTemplateModeNotice() {
+    const mode = $("tpl-exec-mode").value;
+    const notice = $("tpl-mode-notice");
+    notice.replaceChildren();
+    const b = document.createElement("strong");
+    const p = document.createElement("p");
+    p.className = "muted";
+    if (mode === "model_gateway") {
+      b.textContent = "Authorized Local / Free Model Inference Mode";
+      p.textContent = "Instantiated templates will bind to the selected configured route with allow_paid=false and real SQL ledger accounting.";
+    } else {
+      b.textContent = "Offline Demo Mode Active";
+      p.textContent = "Templates run deterministically at $0.00 with zero LLM inference using real AgentOS tools, memory, approvals, and traces.";
+    }
+    notice.append(b, p);
+  }
+
+  async function refreshAgentTemplates() {
+    const templates = await api("GET", "/api/v1/agent-templates");
+    try {
+      state.gatewayRoutes = await api("GET", "/api/v1/models/routes");
+    } catch (_) {
+      state.gatewayRoutes = [];
+    }
+    const rSel = $("tpl-route-select");
+    const prev = rSel.value;
+    rSel.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "(no route — offline demo)";
+    rSel.appendChild(noneOpt);
+    state.gatewayRoutes.forEach((rt) => {
+      const o = document.createElement("option");
+      o.value = rt.name;
+      o.textContent = rt.name + " (" + rt.classification + ")";
+      rSel.appendChild(o);
+    });
+    if (prev && Array.from(rSel.options).some((o) => o.value === prev)) rSel.value = prev;
+
+    $("tpl-count").textContent = String(templates.length);
+    const tbody = $("tpl-table-body");
+    tbody.replaceChildren();
+    templates.forEach((tpl) => {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      const title = document.createElement("div");
+      title.className = "ledger-title";
+      title.textContent = tpl.name;
+      const desc = document.createElement("div");
+      desc.className = "ledger-sub";
+      desc.textContent = tpl.description;
+      tdName.append(title, desc);
+
+      const tdKind = document.createElement("td");
+      tdKind.appendChild(tagInline(tpl.kind === "team" ? "TEAM · 3 AGENTS" : "AGENT", tpl.kind === "team" ? "free" : ""));
+
+      const tdCap = document.createElement("td");
+      tdCap.className = "mono muted small";
+      const parts = [];
+      if (tpl.spec.tools && tpl.spec.tools.length) parts.push("tools:" + tpl.spec.tools.join(","));
+      if (tpl.spec.memory && tpl.spec.memory.enabled) parts.push("memory");
+      if (tpl.spec.structured_output) parts.push("json");
+      if (tpl.spec.approval && tpl.spec.approval.require_approval) parts.push("approval");
+      tdCap.textContent = parts.length ? parts.join(" · ") : "text";
+
+      const tdSample = document.createElement("td");
+      tdSample.className = "small muted";
+      tdSample.textContent = tpl.sample_prompt;
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "col-right";
+      const bar = document.createElement("div");
+      bar.className = "toolbar";
+
+      const buildPayload = () => {
+        const mode = $("tpl-exec-mode").value;
+        const route = $("tpl-route-select").value || null;
+        if (mode === "model_gateway" && !route) {
+          throw new Error("Select a configured gateway route before instantiating in Model Gateway mode.");
+        }
+        return {
+          execution_mode: mode,
+          model_route: mode === "model_gateway" ? route : null,
+          routing_mode: $("tpl-routing-mode").value,
+        };
+      };
+
+      const custBtn = document.createElement("button");
+      custBtn.className = "btn btn-xs";
+      custBtn.type = "button";
+      custBtn.textContent = "Customize";
+      custBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("POST", "/api/v1/agent-templates/" + tpl.id + "/instantiate", buildPayload());
+          if (res.team_id) {
+            await openTab("teams");
+            toast("Instantiated team template " + res.team_id, "ok");
+          } else {
+            populateAgentForm(res.agent);
+            await openTab("agents");
+            await loadAgentRevisions(res.agent.agent_id);
+            toast("Instantiated " + res.agent.spec.name + " in Agent Studio", "ok");
+          }
+        } catch (err) { toast(err.message, "err"); }
+      });
+
+      const runBtn = document.createElement("button");
+      runBtn.className = "btn btn-primary btn-xs";
+      runBtn.type = "button";
+      runBtn.textContent = "Instantiate & Run";
+      runBtn.addEventListener("click", async () => {
+        runBtn.disabled = true;
+        try {
+          const res = await api("POST", "/api/v1/agent-templates/" + tpl.id + "/instantiate", buildPayload());
+          if (res.team_id) {
+            const run = await api("POST", "/api/v1/team-runs", {
+              team_id: res.team_id,
+              team_revision: res.team_revision,
+              task: tpl.sample_prompt,
+            }, { "Idempotency-Key": randomKey("tpl-team") });
+            state.selectedTeamRunId = run.id;
+            await openTab("teams");
+            toast("Ran team template (" + run.handoffs.length + " handoffs)", "ok");
+          } else {
+            const sess = await api("POST", "/api/v1/playground/sessions", {
+              agent_id: res.agent.agent_id,
+              agent_revision: res.agent.revision,
+              title: tpl.name + " (" + res.execution_mode + ")",
+            });
+            await api("POST", "/api/v1/playground/sessions/" + sess.id + "/turns", { message: tpl.sample_prompt });
+            state.pgSessionId = sess.id;
+            await openTab("playground");
+            toast("Executed " + tpl.name + " (" + res.execution_mode + ")", "ok");
+          }
+        } catch (err) { toast(err.message, "err"); }
+        finally { runBtn.disabled = false; }
+      });
+
+      bar.append(custBtn, runBtn);
+      tdAct.appendChild(bar);
+      tr.append(tdName, tdKind, tdCap, tdSample, tdAct);
+      tbody.appendChild(tr);
+    });
+  }
+
   let currentTab = "overview";
   let loading = 0;
   const loaders = {
@@ -3621,6 +3767,7 @@
     agents: refreshAgentStudio,
     playground: refreshPlayground,
     teams: refreshTeams,
+    templates: refreshAgentTemplates,
     editor: refreshWorkflows,
     runs: () => Promise.all([refreshRuns(), state.selectedRunId && inspectRun(state.selectedRunId)]),
     approvals: refreshApprovals,
@@ -3682,6 +3829,7 @@
       { label: "Go to Agent Studio (No-Code Builder)", group: "nav", run: () => openTab("agents") },
       { label: "Go to Agent Playground (Streaming Chat)", group: "nav", run: () => openTab("playground") },
       { label: "Go to Multi-Agent Teams", group: "nav", run: () => openTab("teams") },
+      { label: "Go to Agent Templates (8 Ready-to-Run)", group: "nav", run: () => openTab("templates") },
       { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
       { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
       { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
@@ -4210,6 +4358,9 @@
     } catch (err) { toast(err.message, "err"); }
     finally { $("tm-run-btn").disabled = false; }
   });
+
+  // Templates tab listener
+  $("tpl-exec-mode").addEventListener("change", updateTemplateModeNotice);
 
   // Visual Workflow Studio actions
   function loadTemplate(key) {

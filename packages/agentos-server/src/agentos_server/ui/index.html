@@ -90,6 +90,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="11" cy="5" r="2"/><path d="M1.8 12.8c.5-2 1.7-3 3.2-3s2.7 1 3.2 3M8 12.8c.5-2 1.7-3 3.2-3s2.7 1 3.2 3"/></svg>
           <span class="nav-text">Agent Teams</span>
         </button>
+        <button class="nav-item" data-tab="templates" title="Ready-to-Run Agent Templates">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M5 6h6M5 9h6M5 11.5h3.5"/></svg>
+          <span class="nav-text">Templates</span>
+        </button>
         <button class="nav-item" data-tab="editor" title="Visual Workflow Studio">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="4.5" height="4" rx="1"/><rect x="10" y="9.5" width="4.5" height="4" rx="1"/><path d="M6 4.5h2.5v7H10M10.5 4h3.5M12.25 2.25v3.5"/></svg>
           <span class="nav-text">Workflow Studio</span>
@@ -603,6 +607,58 @@
               <div id="tm-runs-list" class="ledger-list compact-pane"></div>
               <div id="tm-run-detail" class="form-stack"></div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AGENT TEMPLATES -->
+      <section id="tab-templates" class="panel" aria-label="Agent Templates">
+        <div class="view-bar">
+          <div>
+            <h1>Agent Templates</h1>
+            <p class="view-sub">8 ready-to-run developer and governance templates. Deterministic offline demonstrations are clearly separated from real local model inference.</p>
+          </div>
+          <div class="toolbar">
+            <select id="tpl-exec-mode" aria-label="Template execution mode">
+              <option value="offline_demo">Offline Demo ($0, deterministic)</option>
+              <option value="model_gateway">Authorized Local/Free Model</option>
+            </select>
+            <select id="tpl-route-select" aria-label="Template model route">
+              <option value="">(no route — offline demo)</option>
+            </select>
+            <select id="tpl-routing-mode" aria-label="Template routing mode">
+              <option value="local_only">local_only</option>
+              <option value="free_only">free_only</option>
+            </select>
+            <button id="refresh-templates" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div id="tpl-mode-notice" class="notice-strip">
+          <strong>Offline Demo Mode Active</strong>
+          <p class="muted">Templates run deterministically at $0.00 with zero LLM inference using real AgentOS tools, memory, approvals, and traces. Select "Authorized Local/Free Model" and a configured route above for actual local model inference.</p>
+        </div>
+
+        <div class="pane">
+          <div class="pane-head">
+            <h2>Curated agent &amp; team templates</h2>
+            <span id="tpl-count" class="mono small muted">0</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Template</th>
+                  <th>Kind</th>
+                  <th>Capabilities / Tools</th>
+                  <th>Sample Task</th>
+                  <th class="col-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="tpl-table-body">
+                <tr><td colspan="5" class="empty-cell">Connect to load ready-to-run templates.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

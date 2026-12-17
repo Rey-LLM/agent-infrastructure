@@ -18,6 +18,9 @@ from agentos.agents import (
     AgentRevision,
     AgentSpec,
     AgentSummary,
+    AgentTemplateInstantiateRequest,
+    AgentTemplateInstantiateResult,
+    AgentTemplateView,
     PlaygroundApprovalRequest,
     PlaygroundReport,
     PlaygroundSessionCreate,
@@ -123,6 +126,7 @@ from agentos_server.agent_studio import (
     export_agent_bundle,
     verify_agent_bundle,
 )
+from agentos_server.agent_templates import builtin_agent_templates, instantiate_agent_template
 from agentos_server.auth import AuthError, HostedIdentityConfig, JwtAuthenticator, require_role
 from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import (
@@ -1436,6 +1440,43 @@ def create_app(
         return await team_orchestrator.resume_run(
             scope.workspace_id, scope.actor_id, run_id, request.state.request_id
         )
+
+    @app.get("/api/v1/agent-templates", response_model=list[AgentTemplateView])
+    async def list_agent_templates(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[AgentTemplateView]:
+        return builtin_agent_templates()
+
+    @app.post(
+        "/api/v1/agent-templates/{template_id}/instantiate",
+        status_code=201,
+        response_model=AgentTemplateInstantiateResult,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": AgentTemplateInstantiateRequest.model_json_schema()
+                    }
+                },
+            }
+        },
+    )
+    async def instantiate_template(
+        template_id: ResourceId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> AgentTemplateInstantiateResult:
+        body = await read_json(request, AgentTemplateInstantiateRequest)
+        async with engine.begin() as db:
+            return await instantiate_agent_template(
+                db,
+                scope.workspace_id,
+                scope.actor_id,
+                template_id,
+                body,
+                request.state.request_id,
+            )
 
     @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
     async def list_approvals(
