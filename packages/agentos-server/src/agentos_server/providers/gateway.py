@@ -235,6 +235,11 @@ class ModelGateway:
         route = self.config.routes.get(request.route)
         if route is None or request.classification != route.classification:
             raise ProviderError("route_denied")
+        if (
+            request.provider_override is not None
+            and request.provider_override not in route.candidates
+        ):
+            raise ProviderError("route_denied")
 
         effective_mode: RoutingMode = request.routing_mode or route.default_mode
         now = time.monotonic()
@@ -274,6 +279,9 @@ class ModelGateway:
             if request.continuation and request.continuation.provider != name:
                 _skip("continuation_pinned")
                 continue
+            if request.provider_override and request.provider_override != name:
+                _skip("provider_pinned")
+                continue
             if request.classification == "local" and not provider.local:
                 raise ProviderError("egress_denied")
             if effective_mode == "local_only" and not provider.local:
@@ -298,7 +306,12 @@ class ModelGateway:
                 continue
             body = build_request(provider, request, streaming)
             estimated = len(json.dumps(body, ensure_ascii=False).encode("utf-8")) + 64
-            if estimated + request.max_output_tokens > provider.context_tokens:
+            effective_context = (
+                min(provider.context_tokens, request.max_context_tokens)
+                if request.max_context_tokens is not None
+                else provider.context_tokens
+            )
+            if estimated + request.max_output_tokens > effective_context:
                 _skip("context_limit", estimated_input=estimated)
                 last_error = ProviderError("context_limit")
                 continue
@@ -467,6 +480,11 @@ class ModelGateway:
     ) -> AsyncGenerator[ModelEvent, None]:
         route = self.config.routes.get(request.route)
         if route is None or request.classification != route.classification:
+            raise ProviderError("route_denied")
+        if (
+            request.provider_override is not None
+            and request.provider_override not in route.candidates
+        ):
             raise ProviderError("route_denied")
         if self.slots.locked():
             raise ProviderError("gateway_busy")

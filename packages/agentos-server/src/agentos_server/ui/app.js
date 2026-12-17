@@ -163,6 +163,9 @@
     gatewayRoutes: [],
     gatewayHealth: [],
     gatewayFilter: "all",
+    agents: [],
+    selectedAgentId: null,
+    selectedAgentRevision: null,
     selectedArtifact: null,
     lastSessionRev: 0,
     cmdIndex: 0,
@@ -2438,10 +2441,320 @@
     });
   }
 
+  // AGENT STUDIO LOGIC
+  function parseStructuredFields(raw) {
+    const text = (raw || "").trim();
+    if (!text) return null;
+    const fields = {};
+    const validTypes = new Set(["string", "integer", "boolean", "number"]);
+    for (const part of text.split(",")) {
+      const piece = part.trim();
+      if (!piece) continue;
+      const [name, typ] = piece.split(":").map((s) => s.trim());
+      if (!name || !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(name) || !validTypes.has(typ)) {
+        throw new Error("Invalid structured field '" + piece + "'. Use name:string|integer|boolean|number.");
+      }
+      fields[name] = typ;
+    }
+    return Object.keys(fields).length ? { fields } : null;
+  }
+
+  function formatStructuredFields(obj) {
+    if (!obj || !obj.fields) return "";
+    return Object.entries(obj.fields).map(([k, v]) => k + ":" + v).join(", ");
+  }
+
+  function updateAgentProviderOptions(selectedRoute, selectedProvider) {
+    const sel = $("ag-provider");
+    sel.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "(route policy decides)";
+    sel.appendChild(defOpt);
+    const rt = state.gatewayRoutes.find((r) => r.name === selectedRoute);
+    if (rt) {
+      rt.candidates.forEach((c) => {
+        const o = document.createElement("option");
+        o.value = c.provider;
+        o.textContent = c.provider + " · " + c.model + (c.is_free ? " [FREE]" : "");
+        sel.appendChild(o);
+      });
+    }
+    if (selectedProvider && Array.from(sel.options).some((o) => o.value === selectedProvider)) {
+      sel.value = selectedProvider;
+    }
+  }
+
+  function renderAgentToolsChecklist(selectedTools) {
+    const box = $("ag-tools-box");
+    box.replaceChildren();
+    const chosen = new Set(selectedTools || []);
+    const catalog = state.tools.length ? state.tools : [
+      { name: "read_notes", effect: "read", digest: "", enabled: true },
+      { name: "mark_review", effect: "local_marker", digest: "", enabled: true },
+    ];
+    catalog.forEach((t) => {
+      const lbl = document.createElement("label");
+      lbl.className = "check-inline";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.dataset.agTool = t.name;
+      cb.dataset.agDigest = t.digest || "";
+      cb.checked = chosen.has(t.name);
+      const txt = document.createElement("span");
+      txt.className = "mono";
+      txt.textContent = t.name + " (" + t.effect + (t.enabled ? "" : ", off") + ")";
+      lbl.append(cb, txt);
+      box.appendChild(lbl);
+    });
+  }
+
+  function collectAgentSpecFromForm() {
+    const execMode = $("ag-exec-mode").value;
+    const route = $("ag-route").value.trim() || null;
+    const prov = $("ag-provider").value.trim() || null;
+    const tempRaw = $("ag-temp").value.trim();
+    const ctxRaw = $("ag-ctx").value.trim();
+    const maxCostRaw = $("ag-max-cost").value.trim();
+    const memQuery = $("ag-mem-query").value.trim() || null;
+    const structured = parseStructuredFields($("ag-schema").value);
+
+    const caps = Array.from(document.querySelectorAll("[data-ag-cap]"))
+      .filter((el) => el.checked)
+      .map((el) => el.dataset.agCap);
+    const selectedToolEls = Array.from(document.querySelectorAll("[data-ag-tool]"))
+      .filter((el) => el.checked);
+    const tools = selectedToolEls.map((el) => el.dataset.agTool);
+    const toolRevisions = {};
+    selectedToolEls.forEach((el) => {
+      const name = el.dataset.agTool;
+      if ((name.startsWith("plugin_") || name.startsWith("mcp_")) && el.dataset.agDigest) {
+        toolRevisions[name] = el.dataset.agDigest;
+      }
+    });
+
+    if (structured && !caps.includes("structured_output")) caps.push("structured_output");
+    if ($("ag-mem-enabled").checked && !caps.includes("memory_read")) caps.push("memory_read");
+    if ($("ag-mem-autosave").checked && !caps.includes("memory_write")) caps.push("memory_write");
+    if (tools.includes("publish_report") && !caps.includes("workspace_artifact")) caps.push("workspace_artifact");
+    if (tools.includes("mark_review") && !caps.includes("local_marker")) caps.push("local_marker");
+    if (!caps.length) caps.push("read");
+
+    const tags = $("ag-tags").value.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    const spec = {
+      schema_version: 1,
+      name: $("ag-name").value.trim(),
+      description: $("ag-desc").value.trim(),
+      role: $("ag-role").value.trim(),
+      instructions: $("ag-instructions").value.trim(),
+      execution_mode: execMode,
+      model_route: route,
+      provider_override: prov,
+      routing_mode: $("ag-routing-mode").value,
+      allow_paid: $("ag-allow-paid").checked,
+      temperature: tempRaw === "" ? null : Number(tempRaw),
+      max_context_tokens: ctxRaw === "" ? null : Number(ctxRaw),
+      max_output_tokens: Number($("ag-max-out").value) || 512,
+      memory: {
+        enabled: $("ag-mem-enabled").checked,
+        mode: $("ag-mem-mode").value,
+        max_results: Number($("ag-mem-results").value) || 3,
+        auto_save_summary: $("ag-mem-autosave").checked,
+        default_query: memQuery,
+      },
+      tools,
+      tool_revisions: toolRevisions,
+      capabilities: caps,
+      approval: {
+        require_approval: $("ag-require-approval").checked,
+        approval_tools: tools.includes("publish_report") ? ["publish_report"] : [],
+        ttl_seconds: 3600,
+      },
+      budget: {
+        max_tokens_per_run: Number($("ag-max-tokens").value) || 4096,
+        max_cost_nanos_per_run: maxCostRaw === "" ? null : Number(maxCostRaw),
+        max_tool_calls: Number($("ag-max-tools").value) || (tools.length ? 2 : 0),
+        max_steps: Number($("ag-max-steps").value) || 4,
+        timeout_seconds: Number($("ag-timeout").value) || 60,
+      },
+      structured_output: structured,
+      tags,
+    };
+    return spec;
+  }
+
+  function populateAgentForm(rev) {
+    const s = rev.spec;
+    state.selectedAgentId = rev.agent_id;
+    state.selectedAgentRevision = rev.revision;
+    $("ag-id").value = rev.agent_id;
+    $("ag-version-tag").textContent = "v" + rev.version + " · " + rev.revision.slice(0, 8);
+    $("ag-name").value = s.name;
+    $("ag-role").value = s.role;
+    $("ag-desc").value = s.description || "";
+    $("ag-tags").value = (s.tags || []).join(", ");
+    $("ag-instructions").value = s.instructions;
+    $("ag-exec-mode").value = s.execution_mode;
+    $("ag-run-mode-pill").textContent = s.execution_mode;
+    if (s.model_route && !Array.from($("ag-route").options).some((o) => o.value === s.model_route)) {
+      const o = document.createElement("option");
+      o.value = s.model_route;
+      o.textContent = s.model_route + " (configured)";
+      $("ag-route").appendChild(o);
+    }
+    $("ag-route").value = s.model_route || "";
+    updateAgentProviderOptions(s.model_route || "", s.provider_override || "");
+    $("ag-routing-mode").value = s.routing_mode;
+    $("ag-allow-paid").checked = Boolean(s.allow_paid);
+    $("ag-temp").value = s.temperature != null ? String(s.temperature) : "";
+    $("ag-ctx").value = s.max_context_tokens != null ? String(s.max_context_tokens) : "";
+    $("ag-max-out").value = String(s.max_output_tokens || 512);
+    $("ag-mem-enabled").checked = Boolean(s.memory && s.memory.enabled);
+    $("ag-mem-mode").value = (s.memory && s.memory.mode) || "lexical";
+    $("ag-mem-results").value = String((s.memory && s.memory.max_results) || 3);
+    $("ag-mem-query").value = (s.memory && s.memory.default_query) || "";
+    $("ag-mem-autosave").checked = Boolean(s.memory && s.memory.auto_save_summary);
+    const capSet = new Set(s.capabilities || ["read"]);
+    document.querySelectorAll("[data-ag-cap]").forEach((el) => {
+      el.checked = capSet.has(el.dataset.agCap);
+    });
+    renderAgentToolsChecklist(s.tools || []);
+    $("ag-require-approval").checked = Boolean(s.approval && s.approval.require_approval);
+    $("ag-max-tokens").value = String((s.budget && s.budget.max_tokens_per_run) || 4096);
+    $("ag-max-cost").value = s.budget && s.budget.max_cost_nanos_per_run != null ? String(s.budget.max_cost_nanos_per_run) : "";
+    $("ag-max-tools").value = String(s.budget && s.budget.max_tool_calls != null ? s.budget.max_tool_calls : 2);
+    $("ag-max-steps").value = String((s.budget && s.budget.max_steps) || 4);
+    $("ag-timeout").value = String((s.budget && s.budget.timeout_seconds) || 60);
+    $("ag-schema").value = formatStructuredFields(s.structured_output);
+  }
+
+  async function loadAgentRevisions(agentId) {
+    const revBox = $("ag-revisions-list");
+    revBox.replaceChildren();
+    try {
+      const revs = await api("GET", "/api/v1/agents/" + agentId + "/revisions");
+      $("ag-rev-count").textContent = String(revs.length);
+      revs.forEach((r) => {
+        const row = document.createElement("div");
+        row.className = "ledger-row";
+        const meta = document.createElement("div");
+        meta.className = "ledger-meta";
+        const t = document.createElement("span");
+        t.className = "ledger-title mono";
+        t.textContent = "v" + r.version + " · " + r.revision.slice(0, 10);
+        const s = document.createElement("span");
+        s.className = "ledger-sub mono";
+        s.textContent = r.spec.execution_mode + " · " + r.spec.routing_mode;
+        meta.append(t, s);
+        const btn = document.createElement("button");
+        btn.className = "btn btn-xs";
+        btn.type = "button";
+        btn.textContent = "Load";
+        btn.addEventListener("click", () => {
+          populateAgentForm(r);
+          toast("Loaded " + r.agent_id + " v" + r.version, "ok");
+        });
+        row.append(meta, btn);
+        revBox.appendChild(row);
+      });
+    } catch (_) {
+      $("ag-rev-count").textContent = "0";
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No saved versions yet.";
+      revBox.appendChild(empty);
+    }
+  }
+
+  async function refreshAgentStudio() {
+    const [agents, tools] = await Promise.all([
+      api("GET", "/api/v1/agents"),
+      api("GET", "/api/v1/tools"),
+    ]);
+    state.agents = agents;
+    state.tools = tools;
+    try {
+      state.gatewayRoutes = await api("GET", "/api/v1/models/routes");
+    } catch (_) {
+      state.gatewayRoutes = [];
+    }
+    const routeSel = $("ag-route");
+    const prevRoute = routeSel.value;
+    routeSel.replaceChildren();
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = "(none — offline demo)";
+    routeSel.appendChild(emptyOpt);
+    state.gatewayRoutes.forEach((rt) => {
+      const o = document.createElement("option");
+      o.value = rt.name;
+      o.textContent = rt.name + " (" + rt.classification + " · " + rt.default_mode + ")";
+      routeSel.appendChild(o);
+    });
+    if (prevRoute && Array.from(routeSel.options).some((o) => o.value === prevRoute)) {
+      routeSel.value = prevRoute;
+    }
+    updateAgentProviderOptions(routeSel.value, $("ag-provider").value);
+    const currentChecked = Array.from(document.querySelectorAll("[data-ag-tool]"))
+      .filter((el) => el.checked)
+      .map((el) => el.dataset.agTool);
+    renderAgentToolsChecklist(currentChecked);
+
+    const list = $("ag-list");
+    list.replaceChildren();
+    if (!agents.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      empty.textContent = "No saved agents yet. Configure the form and click Save Version.";
+      list.appendChild(empty);
+      return;
+    }
+    agents.forEach((ag) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "run-row" + (state.selectedAgentId === ag.agent_id ? " selected" : "");
+      const top = document.createElement("div");
+      top.className = "run-row-top";
+      const nm = document.createElement("span");
+      nm.className = "run-row-wf";
+      nm.textContent = ag.name;
+      top.append(nm, tagInline("v" + ag.version));
+      const sub = document.createElement("span");
+      sub.className = "mono small muted";
+      sub.textContent = ag.agent_id + " · " + ag.execution_mode;
+      row.append(top, sub);
+      row.addEventListener("click", async () => {
+        try {
+          const full = await api("GET", "/api/v1/agents/" + ag.agent_id + "/revisions/" + ag.revision);
+          populateAgentForm(full);
+          await loadAgentRevisions(ag.agent_id);
+          await refreshAgentStudioListHighlight();
+        } catch (err) { toast(err.message, "err"); }
+      });
+      list.appendChild(row);
+    });
+  }
+
+  function refreshAgentStudioListHighlight() {
+    document.querySelectorAll("#ag-list .run-row").forEach((el, idx) => {
+      const ag = state.agents[idx];
+      if (ag) el.classList.toggle("selected", ag.agent_id === state.selectedAgentId);
+    });
+  }
+
+  function agentIdInput() {
+    const id = $("ag-id").value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
+      throw new Error("Use 1–64 lowercase letters, digits, underscores or hyphens for agent_id.");
+    }
+    return id;
+  }
+
   let currentTab = "overview";
   let loading = 0;
   const loaders = {
     overview: refreshOverview,
+    agents: refreshAgentStudio,
     editor: refreshWorkflows,
     runs: () => Promise.all([refreshRuns(), state.selectedRunId && inspectRun(state.selectedRunId)]),
     approvals: refreshApprovals,
@@ -2500,6 +2813,7 @@
     const entries = [
       { label: "Go to Overview", group: "nav", run: () => openTab("overview") },
       { label: "Go to Visual Workflow Studio", group: "nav", run: () => openTab("editor") },
+      { label: "Go to Agent Studio (No-Code Builder)", group: "nav", run: () => openTab("agents") },
       { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
       { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
       { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
@@ -2726,6 +3040,168 @@
         refreshActive();
       }, 5000);
     }
+  });
+
+  // Agent Studio actions
+  $("ag-exec-mode").addEventListener("change", () => {
+    $("ag-run-mode-pill").textContent = $("ag-exec-mode").value;
+  });
+  $("ag-route").addEventListener("change", () => {
+    updateAgentProviderOptions($("ag-route").value, "");
+  });
+  $("ag-new-btn").addEventListener("click", () => {
+    state.selectedAgentId = null;
+    state.selectedAgentRevision = null;
+    $("ag-id").value = "agent-" + Date.now().toString().slice(-4);
+    $("ag-version-tag").textContent = "draft";
+    $("ag-name").value = "New Agent";
+    $("ag-role").value = "Specialist";
+    $("ag-desc").value = "";
+    $("ag-tags").value = "";
+    $("ag-instructions").value = "Follow workspace policies, stay within budgets, and produce verifiable outputs.";
+    $("ag-exec-mode").value = "offline_demo";
+    $("ag-run-mode-pill").textContent = "offline_demo";
+    $("ag-route").value = "";
+    updateAgentProviderOptions("", "");
+    $("ag-routing-mode").value = "free_only";
+    $("ag-allow-paid").checked = false;
+    $("ag-temp").value = "";
+    $("ag-ctx").value = "";
+    $("ag-max-out").value = "512";
+    $("ag-mem-enabled").checked = false;
+    $("ag-mem-autosave").checked = false;
+    $("ag-mem-query").value = "";
+    $("ag-require-approval").checked = false;
+    $("ag-schema").value = "";
+    $("ag-feedback").textContent = "New draft";
+    renderAgentToolsChecklist([]);
+  });
+  $("ag-validate-btn").addEventListener("click", async () => {
+    try {
+      const aid = agentIdInput();
+      const spec = collectAgentSpecFromForm();
+      const res = await api("POST", "/api/v1/agents/" + aid + "/validate", spec);
+      $("ag-feedback").textContent = "Valid " + res.revision.slice(0, 10);
+      toast("Agent profile valid (" + res.revision.slice(0, 12) + ")", "ok");
+    } catch (err) {
+      $("ag-feedback").textContent = "Invalid";
+      toast(err.message, "err");
+    }
+  });
+  $("ag-save-btn").addEventListener("click", async () => {
+    try {
+      const aid = agentIdInput();
+      const spec = collectAgentSpecFromForm();
+      const rev = await api("POST", "/api/v1/agents/" + aid + "/revisions", spec);
+      populateAgentForm(rev);
+      $("ag-feedback").textContent = "Saved v" + rev.version;
+      toast("Saved " + rev.agent_id + " v" + rev.version, "ok");
+      await refreshAgentStudio();
+      await loadAgentRevisions(rev.agent_id);
+    } catch (err) {
+      $("ag-feedback").textContent = "Save failed";
+      toast(err.message, "err");
+    }
+  });
+  $("ag-dup-btn").addEventListener("click", async () => {
+    try {
+      const src = state.selectedAgentId || agentIdInput();
+      const copyId = (src.slice(0, 54) + "-copy-" + Date.now().toString().slice(-3)).toLowerCase();
+      const dup = await api("POST", "/api/v1/agents/" + src + "/duplicate", { new_agent_id: copyId });
+      populateAgentForm(dup);
+      toast("Duplicated as " + dup.agent_id, "ok");
+      await refreshAgentStudio();
+      await loadAgentRevisions(dup.agent_id);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("ag-export-btn").addEventListener("click", async () => {
+    try {
+      if (!state.selectedAgentId || !state.selectedAgentRevision) throw new Error("Save or select an agent version first.");
+      const bundle = await api("GET", "/api/v1/agents/" + state.selectedAgentId + "/revisions/" + state.selectedAgentRevision + "/export");
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = state.selectedAgentId + "-" + state.selectedAgentRevision.slice(0, 10) + ".agent.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      $("ag-run-output").textContent = JSON.stringify(bundle, null, 2);
+      toast("Exported verified portable agent bundle", "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("ag-import-btn").addEventListener("click", () => $("ag-import-file").click());
+  $("ag-import-file").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const bundle = JSON.parse(await file.text());
+      const rev = await api("POST", "/api/v1/agents/import", bundle);
+      populateAgentForm(rev);
+      toast("Imported verified agent " + rev.agent_id + " v" + rev.version, "ok");
+      await refreshAgentStudio();
+      await loadAgentRevisions(rev.agent_id);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("ag-card-btn").addEventListener("click", async () => {
+    try {
+      if (!state.selectedAgentId || !state.selectedAgentRevision) throw new Error("Save or select an agent version first.");
+      const card = await api("GET", "/api/v1/agents/" + state.selectedAgentId + "/revisions/" + state.selectedAgentRevision + "/agent-card");
+      $("ag-run-status").textContent = "A2A Agent Card (protocol " + card.protocol_version + ", zero credentials)";
+      $("ag-run-output").textContent = JSON.stringify(card, null, 2);
+      toast("Generated A2A Agent Card", "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("ag-wf-preview-btn").addEventListener("click", async () => {
+    try {
+      if (!state.selectedAgentId || !state.selectedAgentRevision) throw new Error("Save or select an agent version first.");
+      const wf = await api("POST", "/api/v1/agents/" + state.selectedAgentId + "/revisions/" + state.selectedAgentRevision + "/workflow-preview");
+      $("wf-id").value = state.selectedAgentId;
+      state.positions = computeAutoLayout(wf);
+      state.selectedNodeId = wf.nodes[0] ? wf.nodes[0].id : null;
+      writeEditorSpec(wf);
+      await openTab("editor");
+      toast("Compiled agent to Workflow Studio preview", "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("ag-run-now-btn").addEventListener("click", async () => {
+    $("ag-run-now-btn").disabled = true;
+    try {
+      const aid = agentIdInput();
+      const spec = collectAgentSpecFromForm();
+      const rev = await api("POST", "/api/v1/agents/" + aid + "/revisions", spec);
+      populateAgentForm(rev);
+      const msg = $("ag-test-prompt").value.trim() || "Run verification check.";
+      $("ag-run-status").textContent = "Running " + rev.agent_id + " (" + rev.spec.execution_mode + ")…";
+      const turn = await api("POST", "/api/v1/agents/" + rev.agent_id + "/run?revision=" + rev.revision, { message: msg });
+      const tokLabel = (turn.input_tokens != null || turn.output_tokens != null)
+        ? ((turn.input_tokens || 0) + (turn.output_tokens || 0)) + " tok"
+        : "0 tok";
+      const costLabel = turn.cost_usd ? formatUsd(turn.cost_usd) : "unpriced";
+      $("ag-run-status").textContent = turn.status + " · " + turn.execution_mode + " · " + tokLabel + " · " + costLabel + " · " + (turn.elapsed_ms || 0) + " ms";
+      $("ag-run-output").textContent = JSON.stringify({
+        status: turn.status,
+        execution_mode: turn.execution_mode,
+        provider: turn.provider,
+        model: turn.model,
+        assistant_message: turn.assistant_message,
+        structured_output: turn.structured_output,
+        tool_calls: turn.tool_calls,
+        diagnosis: turn.diagnosis,
+      }, null, 2);
+      toast("Agent turn " + turn.status, turn.status === "succeeded" ? "ok" : "err");
+      await refreshAgentStudio();
+      await loadAgentRevisions(rev.agent_id);
+    } catch (err) {
+      $("ag-run-status").textContent = "Error: " + err.message;
+      toast(err.message, "err");
+    } finally {
+      $("ag-run-now-btn").disabled = false;
+    }
+  });
+  $("ag-open-pg-btn").addEventListener("click", () => {
+    if (document.querySelector('[data-tab="playground"]')) openTab("playground");
+    else toast("Run right here or open Playground once available.", "ok");
   });
 
   // Visual Workflow Studio actions

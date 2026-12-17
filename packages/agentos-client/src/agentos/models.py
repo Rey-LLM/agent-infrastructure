@@ -61,6 +61,10 @@ class ModelRequest(StrictInput):
     route: ResourceId
     classification: DataClass = "local"
     prompt: Annotated[str, Field(min_length=1, max_length=16384)]
+    system_prompt: Annotated[str, Field(min_length=1, max_length=8192)] | None = None
+    temperature: Annotated[float, Field(ge=0.0, le=2.0)] | None = None
+    max_context_tokens: Annotated[int, Field(ge=256, le=2_000_000)] | None = None
+    provider_override: ResourceId | None = None
     max_output_tokens: Annotated[int, Field(ge=1, le=8192)] = 256
     tools: Annotated[tuple[ToolSpec, ...], Field(max_length=8)] = ()
     output: ObjectSpec | None = None

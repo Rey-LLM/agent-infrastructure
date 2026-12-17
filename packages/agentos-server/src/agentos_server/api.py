@@ -12,6 +12,17 @@ from importlib.resources import files
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
+from agentos.agents import (
+    A2AAgentCard,
+    AgentDuplicateRequest,
+    AgentRevision,
+    AgentSpec,
+    AgentSummary,
+    PlaygroundSessionCreate,
+    PlaygroundTurnRequest,
+    PlaygroundTurnView,
+    PortableAgentBundle,
+)
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
 from agentos.memory import (
     IndexStatus,
@@ -88,6 +99,17 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from agentos_server.agent_studio import (
+    AgentRepository,
+    AgentRuntime,
+    AgentStudioError,
+    PlaygroundRepository,
+    build_a2a_agent_card,
+    canonical_agent_spec,
+    compile_agent_workflow_preview,
+    export_agent_bundle,
+    verify_agent_bundle,
+)
 from agentos_server.auth import AuthError, HostedIdentityConfig, JwtAuthenticator, require_role
 from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import (
@@ -230,6 +252,9 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
             (
                 WorkflowSpec,
                 PortableWorkflowBundle,
+                AgentSpec,
+                PortableAgentBundle,
+                PlaygroundTurnRequest,
                 StatePatch,
                 MemoryWrite,
                 EvalSuiteRequest,
@@ -289,6 +314,7 @@ def create_app(
     )
     index = Qdrant(qdrant_port) if qdrant_port else None
     gateway = ModelGateway(engine, config) if config is not None else None
+    agent_runtime = AgentRuntime(engine, registry, gateway, index)
 
     wake_worker = asyncio.Event()
 
@@ -429,7 +455,7 @@ def create_app(
                 action: Literal["admin", "approve", "write"]
                 if request.url.path == "/api/v1/memory/rebuild":
                     action = "admin"
-                elif "/approvals/" in request.url.path:
+                elif "/approvals/" in request.url.path or request.url.path.endswith("/approve"):
                     action = "approve"
                 else:
                     action = "write"
@@ -821,6 +847,238 @@ def create_app(
     @app.exception_handler(ApprovalError)
     async def approval_error(request: Request, exc: ApprovalError) -> JSONResponse:
         return problem(request, exc.status, exc.code, exc.title)
+
+    @app.exception_handler(AgentStudioError)
+    async def agent_studio_error(request: Request, exc: AgentStudioError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/validate",
+        response_model=AgentRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": AgentSpec.model_json_schema()}},
+            }
+        },
+    )
+    async def validate_agent(
+        request: Request,
+        agent_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> AgentRevision:
+        spec = await read_json(request, AgentSpec)
+        revision, _ = canonical_agent_spec(spec)
+        async with engine.connect() as db:
+            ts = await now_ms(db)
+        return AgentRevision(
+            agent_id=agent_id,
+            revision=revision,
+            version=0,
+            created_by=scope.actor_id,
+            created_at=ts,
+            spec=spec,
+        )
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/revisions",
+        response_model=AgentRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": AgentSpec.model_json_schema()}},
+            }
+        },
+    )
+    async def publish_agent(
+        request: Request,
+        response: Response,
+        agent_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> AgentRevision:
+        spec = await read_json(request, AgentSpec)
+        async with engine.begin() as db:
+            rev, created = await AgentRepository(db, scope.workspace_id).publish(
+                agent_id, spec, actor_id=scope.actor_id, request_id=request.state.request_id
+            )
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = f"/api/v1/agents/{agent_id}/revisions/{rev.revision}"
+        return rev
+
+    @app.get("/api/v1/agents", response_model=list[AgentSummary])
+    async def list_agents(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        latest_only: bool = True,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[AgentSummary]:
+        async with engine.connect() as db:
+            return await AgentRepository(db, scope.workspace_id).list_agents(
+                latest_only=latest_only, limit=limit
+            )
+
+    @app.get("/api/v1/agents/{agent_id}/revisions", response_model=list[AgentRevision])
+    async def list_agent_revisions(
+        agent_id: ResourceId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> list[AgentRevision]:
+        async with engine.connect() as db:
+            revs = await AgentRepository(db, scope.workspace_id).list_revisions(agent_id)
+        if not revs:
+            raise Denial(404, "not_found", "Agent not found")
+        return revs
+
+    @app.get("/api/v1/agents/{agent_id}/revisions/{revision}", response_model=AgentRevision)
+    async def get_agent_revision(
+        agent_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> AgentRevision:
+        async with engine.connect() as db:
+            rev = await AgentRepository(db, scope.workspace_id).get(agent_id, revision)
+        if rev is None:
+            raise Denial(404, "not_found", "Agent revision not found")
+        return rev
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/duplicate",
+        status_code=201,
+        response_model=AgentRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": AgentDuplicateRequest.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def duplicate_agent(
+        agent_id: ResourceId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        revision: RevisionId | None = None,
+    ) -> AgentRevision:
+        body = await read_json(request, AgentDuplicateRequest)
+        async with engine.begin() as db:
+            return await AgentRepository(db, scope.workspace_id).duplicate(
+                agent_id,
+                revision,
+                body,
+                actor_id=scope.actor_id,
+                request_id=request.state.request_id,
+            )
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/revisions/{revision}/export",
+        response_model=PortableAgentBundle,
+    )
+    async def export_agent(
+        agent_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PortableAgentBundle:
+        async with engine.connect() as db:
+            rev = await AgentRepository(db, scope.workspace_id).get(agent_id, revision)
+        if rev is None:
+            raise Denial(404, "not_found", "Agent revision not found")
+        return export_agent_bundle(rev)
+
+    @app.post(
+        "/api/v1/agents/import",
+        response_model=AgentRevision,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PortableAgentBundle.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def import_agent(
+        request: Request,
+        response: Response,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> AgentRevision:
+        bundle = await read_json(request, PortableAgentBundle)
+        verify_agent_bundle(bundle)
+        async with engine.begin() as db:
+            rev, created = await AgentRepository(db, scope.workspace_id).publish(
+                bundle.agent_id,
+                bundle.spec,
+                actor_id=scope.actor_id,
+                request_id=request.state.request_id,
+            )
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = f"/api/v1/agents/{rev.agent_id}/revisions/{rev.revision}"
+        return rev
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/revisions/{revision}/agent-card",
+        response_model=A2AAgentCard,
+    )
+    async def get_agent_card(
+        agent_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> A2AAgentCard:
+        async with engine.connect() as db:
+            rev = await AgentRepository(db, scope.workspace_id).get(agent_id, revision)
+        if rev is None:
+            raise Denial(404, "not_found", "Agent revision not found")
+        return build_a2a_agent_card(rev)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/revisions/{revision}/workflow-preview",
+        response_model=WorkflowSpec,
+    )
+    async def preview_agent_workflow(
+        agent_id: ResourceId,
+        revision: RevisionId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> WorkflowSpec:
+        async with engine.connect() as db:
+            rev = await AgentRepository(db, scope.workspace_id).get(agent_id, revision)
+        if rev is None:
+            raise Denial(404, "not_found", "Agent revision not found")
+        return compile_agent_workflow_preview(rev.agent_id, rev.spec)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/run",
+        response_model=PlaygroundTurnView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PlaygroundTurnRequest.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def run_agent_once(
+        agent_id: ResourceId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        revision: RevisionId | None = None,
+    ) -> PlaygroundTurnView:
+        turn_req = await read_json(request, PlaygroundTurnRequest)
+        async with engine.begin() as db:
+            session = await PlaygroundRepository(
+                db, scope.workspace_id, scope.actor_id
+            ).create_session(
+                PlaygroundSessionCreate(
+                    agent_id=agent_id,
+                    agent_revision=revision,
+                    title=f"Studio run: {agent_id}",
+                )
+            )
+        return await agent_runtime.run_playground_turn(
+            workspace_id=scope.workspace_id,
+            actor_id=scope.actor_id,
+            session_id=session.id,
+            request=turn_req,
+            request_id=request.state.request_id,
+        )
 
     @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
     async def list_approvals(

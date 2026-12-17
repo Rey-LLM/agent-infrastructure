@@ -15,6 +15,16 @@ from uuid import uuid4
 
 from pydantic import BaseModel, TypeAdapter
 
+from agentos.agents import (
+    A2AAgentCard,
+    AgentDuplicateRequest,
+    AgentRevision,
+    AgentSpec,
+    AgentSummary,
+    PlaygroundTurnRequest,
+    PlaygroundTurnView,
+    PortableAgentBundle,
+)
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
 from agentos.memory import (
     IndexStatus,
@@ -645,6 +655,89 @@ class AgentOSClient:
             self._request("POST", f"/api/v1/schedules/{schedule_id}/trigger")
         )
 
+    # Agent Studio
+    def validate_agent(self, agent_id: str, spec: AgentSpec | dict[str, Any]) -> AgentRevision:
+        data = self._request_bytes(
+            "POST", f"/api/v1/agents/{agent_id}/validate", body=self._encode_json(spec)
+        )
+        return self._parse(AgentRevision, data)
+
+    def publish_agent(self, agent_id: str, spec: AgentSpec | dict[str, Any]) -> AgentRevision:
+        data = self._request_bytes(
+            "POST", f"/api/v1/agents/{agent_id}/revisions", body=self._encode_json(spec)
+        )
+        return self._parse(AgentRevision, data)
+
+    def list_agents(self, *, latest_only: bool = True, limit: int = 100) -> list[AgentSummary]:
+        data = self._request_bytes(
+            "GET",
+            "/api/v1/agents",
+            query={"latest_only": str(latest_only).lower(), "limit": str(limit)},
+        )
+        return self._parse_list(AgentSummary, data)
+
+    def list_agent_revisions(self, agent_id: str) -> list[AgentRevision]:
+        data = self._request_bytes("GET", f"/api/v1/agents/{agent_id}/revisions")
+        return self._parse_list(AgentRevision, data)
+
+    def get_agent(self, agent_id: str, revision: str) -> AgentRevision:
+        data = self._request_bytes("GET", f"/api/v1/agents/{agent_id}/revisions/{revision}")
+        return self._parse(AgentRevision, data)
+
+    def duplicate_agent(
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        *,
+        new_name: str | None = None,
+        revision: str | None = None,
+    ) -> AgentRevision:
+        req = AgentDuplicateRequest(new_agent_id=new_agent_id, new_name=new_name)
+        query = {"revision": revision} if revision is not None else None
+        data = self._request_bytes(
+            "POST",
+            f"/api/v1/agents/{agent_id}/duplicate",
+            body=self._encode_json(req),
+            query=query,
+        )
+        return self._parse(AgentRevision, data)
+
+    def export_agent(self, agent_id: str, revision: str) -> PortableAgentBundle:
+        data = self._request_bytes("GET", f"/api/v1/agents/{agent_id}/revisions/{revision}/export")
+        return self._parse(PortableAgentBundle, data)
+
+    def import_agent(self, bundle: PortableAgentBundle | dict[str, Any]) -> AgentRevision:
+        data = self._request_bytes("POST", "/api/v1/agents/import", body=self._encode_json(bundle))
+        return self._parse(AgentRevision, data)
+
+    def get_agent_card(self, agent_id: str, revision: str) -> A2AAgentCard:
+        data = self._request_bytes(
+            "GET", f"/api/v1/agents/{agent_id}/revisions/{revision}/agent-card"
+        )
+        return self._parse(A2AAgentCard, data)
+
+    def preview_agent_workflow(self, agent_id: str, revision: str) -> WorkflowSpec:
+        data = self._request_bytes(
+            "POST", f"/api/v1/agents/{agent_id}/revisions/{revision}/workflow-preview"
+        )
+        return self._parse(WorkflowSpec, data)
+
+    def run_agent(
+        self,
+        agent_id: str,
+        request: PlaygroundTurnRequest | dict[str, Any],
+        *,
+        revision: str | None = None,
+    ) -> PlaygroundTurnView:
+        query = {"revision": revision} if revision is not None else None
+        data = self._request_bytes(
+            "POST",
+            f"/api/v1/agents/{agent_id}/run",
+            body=self._encode_json(request),
+            query=query,
+        )
+        return self._parse(PlaygroundTurnView, data)
+
 
 class AsyncAgentOSClient:
     """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
@@ -880,3 +973,59 @@ class AsyncAgentOSClient:
 
     async def export_flight_recorder(self, run_id: str) -> FlightRecorderBundle:
         return await asyncio.to_thread(self._sync.export_flight_recorder, run_id)
+
+    async def validate_agent(
+        self, agent_id: str, spec: AgentSpec | dict[str, Any]
+    ) -> AgentRevision:
+        return await asyncio.to_thread(self._sync.validate_agent, agent_id, spec)
+
+    async def publish_agent(self, agent_id: str, spec: AgentSpec | dict[str, Any]) -> AgentRevision:
+        return await asyncio.to_thread(self._sync.publish_agent, agent_id, spec)
+
+    async def list_agents(
+        self, *, latest_only: bool = True, limit: int = 100
+    ) -> list[AgentSummary]:
+        return await asyncio.to_thread(self._sync.list_agents, latest_only=latest_only, limit=limit)
+
+    async def list_agent_revisions(self, agent_id: str) -> list[AgentRevision]:
+        return await asyncio.to_thread(self._sync.list_agent_revisions, agent_id)
+
+    async def get_agent(self, agent_id: str, revision: str) -> AgentRevision:
+        return await asyncio.to_thread(self._sync.get_agent, agent_id, revision)
+
+    async def duplicate_agent(
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        *,
+        new_name: str | None = None,
+        revision: str | None = None,
+    ) -> AgentRevision:
+        return await asyncio.to_thread(
+            self._sync.duplicate_agent,
+            agent_id,
+            new_agent_id,
+            new_name=new_name,
+            revision=revision,
+        )
+
+    async def export_agent(self, agent_id: str, revision: str) -> PortableAgentBundle:
+        return await asyncio.to_thread(self._sync.export_agent, agent_id, revision)
+
+    async def import_agent(self, bundle: PortableAgentBundle | dict[str, Any]) -> AgentRevision:
+        return await asyncio.to_thread(self._sync.import_agent, bundle)
+
+    async def get_agent_card(self, agent_id: str, revision: str) -> A2AAgentCard:
+        return await asyncio.to_thread(self._sync.get_agent_card, agent_id, revision)
+
+    async def preview_agent_workflow(self, agent_id: str, revision: str) -> WorkflowSpec:
+        return await asyncio.to_thread(self._sync.preview_agent_workflow, agent_id, revision)
+
+    async def run_agent(
+        self,
+        agent_id: str,
+        request: PlaygroundTurnRequest | dict[str, Any],
+        *,
+        revision: str | None = None,
+    ) -> PlaygroundTurnView:
+        return await asyncio.to_thread(self._sync.run_agent, agent_id, request, revision=revision)

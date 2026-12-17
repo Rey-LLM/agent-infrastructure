@@ -21,11 +21,17 @@ def build_request(provider: Provider, request: ModelRequest, stream: bool) -> di
     schema = request.output.schema_object() if request.output else None
     limit = request.max_output_tokens
     prompt = request.prompt
-    messages = [{"role": "user", "content": prompt}]
+    system_prompt = request.system_prompt
+    temperature = request.temperature
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     data: dict[str, Any] = {"model": provider.model, "stream": stream}
     match provider.family:
         case "openai":
             data.update(input=prompt, max_output_tokens=limit, store=False)
+            if system_prompt is not None:
+                data["instructions"] = system_prompt
+            if temperature is not None:
+                data["temperature"] = temperature
             if functions:
                 data["tools"] = [{"type": "function", "strict": True, **f} for f in functions]
             if schema:
@@ -39,6 +45,10 @@ def build_request(provider: Provider, request: ModelRequest, stream: bool) -> di
                 }
         case "anthropic":
             data.update(messages=messages, max_tokens=limit)
+            if system_prompt is not None:
+                data["system"] = system_prompt
+            if temperature is not None:
+                data["temperature"] = temperature
             if functions:
                 data["tools"] = [
                     {
@@ -52,10 +62,14 @@ def build_request(provider: Provider, request: ModelRequest, stream: bool) -> di
                 data["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         case "gemini":
             params: dict[str, Any] = {"maxOutputTokens": limit}
+            if temperature is not None:
+                params["temperature"] = temperature
             data = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": params,
             }
+            if system_prompt is not None:
+                data["systemInstruction"] = {"parts": [{"text": system_prompt}]}
             if functions:
                 data["tools"] = [
                     {
@@ -72,15 +86,27 @@ def build_request(provider: Provider, request: ModelRequest, stream: bool) -> di
             if schema:
                 params.update(responseMimeType="application/json", responseJsonSchema=schema)
         case "ollama" | "compatible" | "llama_cpp":
+            if system_prompt is not None:
+                messages = [{"role": "system", "content": system_prompt}, *messages]
             data["messages"] = messages
             if functions:
                 data["tools"] = [{"type": "function", "function": f} for f in functions]
             if provider.family == "ollama":
-                data["options"] = {"num_predict": limit, "num_ctx": provider.context_tokens}
+                effective_ctx = (
+                    min(provider.context_tokens, request.max_context_tokens)
+                    if request.max_context_tokens is not None
+                    else provider.context_tokens
+                )
+                opts: dict[str, Any] = {"num_predict": limit, "num_ctx": effective_ctx}
+                if temperature is not None:
+                    opts["temperature"] = temperature
+                data["options"] = opts
                 if schema:
                     data["format"] = schema
             else:
                 data["max_tokens"] = limit
+                if temperature is not None:
+                    data["temperature"] = temperature
                 if stream:
                     data["stream_options"] = {"include_usage": True}
                 if schema:

@@ -25,6 +25,7 @@ def test_package_data_and_client_isolation() -> None:
         "ui/styles.css",
         "ui/app.js",
         "migrations/versions/0011_schedule_cron_and_indexes.py",
+        "migrations/versions/0012_agent_studio_teams_arena.py",
     ):
         assert server_root.joinpath(asset).is_file(), f"Missing packaged resource: {asset}"
 
