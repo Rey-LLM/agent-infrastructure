@@ -31,6 +31,7 @@ from agentos.agents import (
     PlaygroundTurnView,
     PortableAgentBundle,
 )
+from agentos.arena import ArenaRunRequest, ArenaRunView
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
 from agentos.memory import (
     IndexStatus,
@@ -127,6 +128,7 @@ from agentos_server.agent_studio import (
     verify_agent_bundle,
 )
 from agentos_server.agent_templates import builtin_agent_templates, instantiate_agent_template
+from agentos_server.arena import ArenaError, ArenaRepository, ModelArenaService
 from agentos_server.auth import AuthError, HostedIdentityConfig, JwtAuthenticator, require_role
 from agentos_server.broker import ToolRegistry, inspect_tools
 from agentos_server.database import (
@@ -282,6 +284,7 @@ async def read_json[Body: BaseModel](request: Request, model: type[Body]) -> Bod
                 PlaygroundTurnRequest,
                 TeamSpec,
                 TeamRunRequest,
+                ArenaRunRequest,
                 StatePatch,
                 MemoryWrite,
                 EvalSuiteRequest,
@@ -343,6 +346,7 @@ def create_app(
     gateway = ModelGateway(engine, config) if config is not None else None
     agent_runtime = AgentRuntime(engine, registry, gateway, index)
     team_orchestrator = TeamOrchestrator(engine, agent_runtime)
+    arena_service = ModelArenaService(engine, gateway)
 
     wake_worker = asyncio.Event()
 
@@ -1477,6 +1481,52 @@ def create_app(
                 body,
                 request.state.request_id,
             )
+
+    # Model Arena endpoints
+    @app.exception_handler(ArenaError)
+    async def arena_error(request: Request, exc: ArenaError) -> JSONResponse:
+        return problem(request, exc.status, exc.code, exc.title)
+
+    @app.post(
+        "/api/v1/arena/runs",
+        status_code=201,
+        response_model=ArenaRunView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": ArenaRunRequest.model_json_schema()}},
+            }
+        },
+    )
+    async def run_arena_comparison(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ArenaRunView:
+        body = await read_json(request, ArenaRunRequest)
+        return await arena_service.run_comparison(
+            workspace_id=scope.workspace_id,
+            actor_id=scope.actor_id,
+            request=body,
+        )
+
+    @app.get("/api/v1/arena/runs", response_model=list[ArenaRunView])
+    async def list_arena_runs(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[ArenaRunView]:
+        async with engine.connect() as db:
+            return await ArenaRepository(db, scope.workspace_id).list_runs(limit=limit)
+
+    @app.get("/api/v1/arena/runs/{arena_id}", response_model=ArenaRunView)
+    async def get_arena_run(
+        arena_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> ArenaRunView:
+        async with engine.connect() as db:
+            item = await ArenaRepository(db, scope.workspace_id).get(arena_id)
+        if item is None:
+            raise Denial(404, "not_found", "Arena comparison run not found")
+        return item
 
     @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
     async def list_approvals(

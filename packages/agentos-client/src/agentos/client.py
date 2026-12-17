@@ -35,6 +35,7 @@ from agentos.agents import (
     PlaygroundTurnView,
     PortableAgentBundle,
 )
+from agentos.arena import ArenaRunRequest, ArenaRunView
 from agentos.contracts import Liveness, Problem, Readiness, WorkspaceView
 from agentos.memory import (
     IndexStatus,
@@ -931,6 +932,19 @@ class AgentOSClient:
         )
         return self._parse(AgentTemplateInstantiateResult, data)
 
+    # Model Arena
+    def run_arena(self, request: ArenaRunRequest | dict[str, Any]) -> ArenaRunView:
+        data = self._request_bytes("POST", "/api/v1/arena/runs", body=self._encode_json(request))
+        return self._parse(ArenaRunView, data)
+
+    def list_arena_runs(self, *, limit: int = 50) -> list[ArenaRunView]:
+        data = self._request_bytes("GET", "/api/v1/arena/runs", query={"limit": str(limit)})
+        return self._parse_list(ArenaRunView, data)
+
+    def get_arena_run(self, arena_id: str) -> ArenaRunView:
+        data = self._request_bytes("GET", f"/api/v1/arena/runs/{arena_id}")
+        return self._parse(ArenaRunView, data)
+
 
 class AsyncAgentOSClient:
     """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
@@ -1304,3 +1318,12 @@ class AsyncAgentOSClient:
         request: AgentTemplateInstantiateRequest | dict[str, Any] | None = None,
     ) -> AgentTemplateInstantiateResult:
         return await asyncio.to_thread(self._sync.instantiate_agent_template, template_id, request)
+
+    async def run_arena(self, request: ArenaRunRequest | dict[str, Any]) -> ArenaRunView:
+        return await asyncio.to_thread(self._sync.run_arena, request)
+
+    async def list_arena_runs(self, *, limit: int = 50) -> list[ArenaRunView]:
+        return await asyncio.to_thread(self._sync.list_arena_runs, limit=limit)
+
+    async def get_arena_run(self, arena_id: str) -> ArenaRunView:
+        return await asyncio.to_thread(self._sync.get_arena_run, arena_id)

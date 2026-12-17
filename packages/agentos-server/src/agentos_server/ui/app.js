@@ -176,6 +176,8 @@
     teamRuns: [],
     teamDraftMembers: [],
     selectedTeamRunId: null,
+    arenaRuns: [],
+    selectedArenaId: null,
     selectedArtifact: null,
     lastSessionRev: 0,
     cmdIndex: 0,
@@ -3760,6 +3762,226 @@
     });
   }
 
+  // MODEL ARENA LOGIC
+  function parseExpectedTerms(raw) {
+    const text = (raw || "").trim();
+    if (!text) return null;
+    const out = {};
+    for (const part of text.split(",")) {
+      const piece = part.trim();
+      if (!piece) continue;
+      const idx = piece.lastIndexOf(":");
+      if (idx === -1) out[piece] = true;
+      else out[piece.slice(0, idx).trim()] = piece.slice(idx + 1).trim().toLowerCase() !== "false";
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function renderArenaChart(results) {
+    const box = $("ar-chart-box");
+    box.replaceChildren();
+    const measured = (results || []).filter((r) => r.status === "succeeded");
+    if (!measured.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No succeeded candidate measurements to chart yet.";
+      box.appendChild(e);
+      return;
+    }
+    const maxLat = Math.max(1, ...measured.map((r) => r.latency_ms || 0));
+    const rowH = 26;
+    const h = measured.length * rowH + 10;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 460 " + h);
+    svg.setAttribute("class", "chart-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Measured model latency comparison chart");
+    measured.forEach((r, idx) => {
+      const y = 6 + idx * rowH;
+      const lbl = document.createElementNS(SVG_NS, "text");
+      lbl.setAttribute("x", "0");
+      lbl.setAttribute("y", String(y + 12));
+      lbl.setAttribute("fill", "var(--text-secondary)");
+      lbl.setAttribute("font-size", "10.5");
+      lbl.setAttribute("font-family", "var(--font-mono)");
+      lbl.textContent = r.label.slice(0, 16);
+      svg.appendChild(lbl);
+
+      const bg = document.createElementNS(SVG_NS, "rect");
+      bg.setAttribute("x", "124");
+      bg.setAttribute("y", String(y + 3));
+      bg.setAttribute("width", "218");
+      bg.setAttribute("height", "12");
+      bg.setAttribute("rx", "2");
+      bg.setAttribute("fill", "var(--surface-subtle)");
+      svg.appendChild(bg);
+
+      const w = Math.max(4, Math.round(((r.latency_ms || 0) / maxLat) * 218));
+      const bar = document.createElementNS(SVG_NS, "rect");
+      bar.setAttribute("x", "124");
+      bar.setAttribute("y", String(y + 3));
+      bar.setAttribute("width", String(w));
+      bar.setAttribute("height", "12");
+      bar.setAttribute("rx", "2");
+      bar.setAttribute("fill", r.is_free ? "var(--ok)" : "var(--accent)");
+      svg.appendChild(bar);
+
+      const val = document.createElementNS(SVG_NS, "text");
+      val.setAttribute("x", "350");
+      val.setAttribute("y", String(y + 12));
+      val.setAttribute("fill", "var(--text)");
+      val.setAttribute("font-size", "10");
+      val.setAttribute("font-family", "var(--font-mono)");
+      val.textContent = r.latency_ms + " ms · " + (r.total_tokens ?? 0) + " tok";
+      svg.appendChild(val);
+    });
+    box.appendChild(svg);
+  }
+
+  function renderArenaDetail(run) {
+    const tbody = $("ar-results-body");
+    tbody.replaceChildren();
+    if (!run || !(run.results || []).length) {
+      renderArenaChart([]);
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 7;
+      td.className = "empty-cell";
+      td.textContent = "Run a comparison to measure latency, tokens, costs, and validity.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    renderArenaChart(run.results);
+    run.results.forEach((r) => {
+      const tr = document.createElement("tr");
+      const td1 = document.createElement("td");
+      td1.className = "mono";
+      td1.textContent = r.label;
+      const td2 = document.createElement("td");
+      td2.appendChild(statusIndicator(r.status === "blocked" ? "denied" : r.status, r.error_code || r.status));
+      const td3 = document.createElement("td");
+      td3.className = "mono muted";
+      td3.textContent = r.latency_ms + " ms";
+      const td4 = document.createElement("td");
+      td4.className = "mono";
+      td4.textContent = r.total_tokens != null ? (r.input_tokens + "/" + r.output_tokens + " (" + r.total_tokens + ")") : "—";
+      const td5 = document.createElement("td");
+      td5.className = "mono";
+      td5.textContent = r.cost_usd ? formatUsd(r.cost_usd) : (r.is_free ? "$0.00" : "—");
+      const td6 = document.createElement("td");
+      td6.className = "mono muted";
+      const checks = [];
+      if (r.structured_valid !== null && r.structured_valid !== undefined) checks.push("json:" + (r.structured_valid ? "ok" : "fail"));
+      if (r.tool_calls_valid !== null && r.tool_calls_valid !== undefined) checks.push("tools:" + (r.tool_calls_valid ? "ok" : "fail") + "(" + r.tool_calls_count + ")");
+      td6.textContent = checks.length ? checks.join(" · ") : "—";
+      const td7 = document.createElement("td");
+      td7.className = "mono col-right";
+      td7.textContent = r.eval_score != null ? String(r.eval_score) : "—";
+      tr.append(td1, td2, td3, td4, td5, td6, td7);
+      tbody.appendChild(tr);
+    });
+    $("ar-output-box").textContent = JSON.stringify(
+      run.results.map((r) => ({
+        label: r.label,
+        provider: r.provider,
+        model: r.model,
+        status: r.status,
+        error_code: r.error_code,
+        output_text: r.output_text,
+        structured_output: r.structured_output,
+        tool_calls: r.tool_calls,
+        eval_details: r.eval_details,
+      })),
+      null,
+      2
+    );
+  }
+
+  async function refreshArena() {
+    const runs = await api("GET", "/api/v1/arena/runs");
+    state.arenaRuns = runs;
+    try {
+      state.gatewayRoutes = await api("GET", "/api/v1/models/routes");
+      $("ar-banner").textContent = "Model Gateway active (" + state.gatewayRoutes.length +
+        " route(s)). Free & local candidates run immediately; paid models require explicit consent.";
+      $("ar-run-btn").disabled = false;
+    } catch (_) {
+      state.gatewayRoutes = [];
+      $("ar-banner").textContent = "Model Gateway disabled on this server. Restart with --enable-gateway and gateway.json to run Model Arena comparisons.";
+      $("ar-run-btn").disabled = true;
+    }
+
+    const cBox = $("ar-candidates-box");
+    cBox.replaceChildren();
+    let count = 0;
+    state.gatewayRoutes.forEach((rt) => {
+      rt.candidates.forEach((cap) => {
+        count++;
+        const row = document.createElement("div");
+        row.className = "ledger-row";
+        const lbl = document.createElement("label");
+        lbl.className = "check-inline";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.dataset.arRoute = rt.name;
+        cb.dataset.arProvider = cap.provider;
+        cb.dataset.arFree = String(Boolean(cap.is_free));
+        cb.dataset.arLocal = String(Boolean(cap.local));
+        cb.checked = Boolean(cap.is_free);
+        const txt = document.createElement("span");
+        txt.className = "mono";
+        txt.textContent = cap.provider + " (" + cap.model + ") · " + rt.name;
+        lbl.append(cb, txt);
+        row.append(lbl, tagInline(cap.is_free ? "FREE $0" : "PAID", cap.is_free ? "free" : "warn"));
+        cBox.appendChild(row);
+      });
+    });
+    if (!count) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No gateway candidates available.";
+      cBox.appendChild(e);
+    }
+
+    $("ar-runs-count").textContent = runs.length + " run(s)";
+    const hBox = $("ar-history-list");
+    hBox.replaceChildren();
+    if (!runs.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No saved Arena comparisons yet.";
+      hBox.appendChild(e);
+      renderArenaDetail(null);
+      return;
+    }
+    runs.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "ledger-row";
+      const meta = document.createElement("div");
+      meta.className = "ledger-meta";
+      const t = document.createElement("span");
+      t.className = "ledger-title mono";
+      t.textContent = r.name + " (" + r.id.slice(0, 8) + ")";
+      const s = document.createElement("span");
+      s.className = "ledger-sub mono";
+      s.textContent = r.results.length + " candidate(s) · paid_auth=" + r.paid_authorized;
+      meta.append(t, s);
+      const btn = document.createElement("button");
+      btn.className = "btn btn-xs";
+      btn.type = "button";
+      btn.textContent = "Inspect";
+      btn.addEventListener("click", () => {
+        state.selectedArenaId = r.id;
+        renderArenaDetail(r);
+      });
+      row.append(meta, btn);
+      hBox.appendChild(row);
+    });
+    const active = runs.find((r) => r.id === state.selectedArenaId) || runs[0];
+    if (active) renderArenaDetail(active);
+  }
+
   let currentTab = "overview";
   let loading = 0;
   const loaders = {
@@ -3773,6 +3995,7 @@
     approvals: refreshApprovals,
     observability: () => Promise.all([refreshWorkflows(), refreshObservability()]),
     gateway: refreshGateway,
+    arena: refreshArena,
     schedules: () => Promise.all([refreshWorkflows(), refreshSchedulesAndMemory()]),
     security: refreshSecurity,
   };
@@ -3833,6 +4056,7 @@
       { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
       { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
       { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
+      { label: "Go to Model Arena (Compare Models)", group: "nav", run: () => openTab("arena") },
       { label: "Go to Evaluations & Traces", group: "nav", run: () => openTab("observability") },
       { label: "Go to Schedules & Memory", group: "nav", run: () => openTab("schedules") },
       { label: "Go to Security & Sandbox", group: "nav", run: () => openTab("security") },
@@ -4359,8 +4583,48 @@
     finally { $("tm-run-btn").disabled = false; }
   });
 
-  // Templates tab listener
+  // Templates & Arena listeners
   $("tpl-exec-mode").addEventListener("change", updateTemplateModeNotice);
+  $("ar-run-btn").addEventListener("click", async () => {
+    $("ar-run-btn").disabled = true;
+    try {
+      const selected = Array.from(document.querySelectorAll("#ar-candidates-box input[type=checkbox]"))
+        .filter((el) => el.checked)
+        .slice(0, 6);
+      if (!selected.length) throw new Error("Select at least one configured model candidate.");
+      const authPaid = $("ar-auth-paid").checked;
+      const testTools = $("ar-test-tools").checked;
+      const schema = testTools ? null : parseStructuredFields($("ar-schema").value);
+      const expectedTerms = parseExpectedTerms($("ar-terms").value);
+      const maxCostRaw = $("ar-max-cost").value.trim();
+      const body = {
+        name: $("ar-name").value.trim() || "comparison",
+        prompt: $("ar-prompt").value.trim(),
+        max_output_tokens: Number($("ar-max-out").value) || 256,
+        authorize_paid: authPaid,
+        max_cost_nanos_per_candidate: maxCostRaw === "" ? null : Number(maxCostRaw),
+        structured_output: schema,
+        expected_terms: expectedTerms,
+        tools: testTools ? [{
+          name: "lookup_release_status",
+          description: "Inspect release checklist status for a component",
+          parameters: { fields: { component: "string" } },
+        }] : [],
+        candidates: selected.map((el) => ({
+          label: el.dataset.arProvider + "@" + el.dataset.arRoute,
+          route: el.dataset.arRoute,
+          provider: el.dataset.arProvider,
+          routing_mode: el.dataset.arLocal === "true" ? "local_only" : (el.dataset.arFree === "true" ? "free_only" : "configured"),
+        })),
+      };
+      const res = await api("POST", "/api/v1/arena/runs", body);
+      state.selectedArenaId = res.id;
+      toast("Arena comparison completed (" + res.results.length + " candidates)", "ok");
+      await refreshArena();
+      renderArenaDetail(res);
+    } catch (err) { toast(err.message, "err"); }
+    finally { $("ar-run-btn").disabled = false; }
+  });
 
   // Visual Workflow Studio actions
   function loadTemplate(key) {

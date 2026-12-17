@@ -102,6 +102,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14 5v6l-6 3.2L2 11V5zM2 5l6 3.2L14 5M8 8.2v6"/></svg>
           <span class="nav-text">Model Gateway</span>
         </button>
+        <button class="nav-item" data-tab="arena" title="Model Arena Comparison">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 12.5V6.5M6.2 12.5V3.5M9.8 12.5V8M13.5 12.5V5"/></svg>
+          <span class="nav-text">Model Arena</span>
+        </button>
         <button class="nav-item" data-tab="observability" title="Evaluations & Traces">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9h3l2-6 3 10 2-4h3"/></svg>
           <span class="nav-text">Evals &amp; Traces</span>
@@ -864,6 +868,100 @@
             </div>
             <div id="artifacts-list" class="ledger-list compact-pane"></div>
             <pre id="artifact-detail" class="code-box">Select an artifact to inspect its SHA-256 digest and verified content.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODEL ARENA -->
+      <section id="tab-arena" class="panel" aria-label="Model Arena Comparison">
+        <div class="view-bar">
+          <div>
+            <h1>Model Arena</h1>
+            <p class="view-sub">Compare configured local, free, and explicitly authorized models on the same task with actual measured latency, tokens, cost, schema validity, tools, and eval scores.</p>
+          </div>
+          <div class="toolbar">
+            <button id="refresh-arena" class="btn btn-sm" type="button">Refresh</button>
+            <button id="ar-run-btn" class="btn btn-primary btn-sm" type="button">Run Comparison</button>
+          </div>
+        </div>
+
+        <div id="ar-banner" class="notice-strip">
+          Connect to inspect configured Model Gateway candidates. Paid candidates remain blocked unless explicitly authorized below.
+        </div>
+
+        <div class="split-2">
+          <div class="pane">
+            <div class="pane-head"><h2>Comparison task &amp; candidates</h2></div>
+            <div class="form-stack pane-pad">
+              <div class="form-row">
+                <div class="field-group">
+                  <label class="field-label" for="ar-name">Comparison name</label>
+                  <input id="ar-name" type="text" value="local-benchmark" placeholder="Comparison name">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="ar-max-out">Max output tokens</label>
+                  <input id="ar-max-out" class="mono" type="number" min="16" max="4096" value="256">
+                </div>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ar-prompt">Task prompt</label>
+                <textarea id="ar-prompt" class="code-editor tiny-editor" placeholder="Enter the identical prompt to evaluate across selected models...">Verify whether the release notes cover migration and rollback procedures.</textarea>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label class="field-label" for="ar-schema">Structured schema (optional: <code>k:type</code>)</label>
+                  <input id="ar-schema" class="mono" type="text" placeholder="e.g. summary:string, ready:boolean">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="ar-terms">Expected terms (optional: <code>term:true</code>)</label>
+                  <input id="ar-terms" class="mono" type="text" value="migration:true, rollback:true" placeholder="migration:true, rollback:true">
+                </div>
+              </div>
+              <div class="toolbar">
+                <label class="check-inline"><input id="ar-test-tools" type="checkbox"><span>Include tool-calling schema test (disables JSON schema)</span></label>
+              </div>
+              <div class="toolbar">
+                <label class="check-inline"><input id="ar-auth-paid" type="checkbox"><span>Authorize paid model requests (explicit consent)</span></label>
+                <input id="ar-max-cost" class="mono" type="number" min="0" value="0" aria-label="Max nanodollars per candidate" placeholder="max n$/cand">
+              </div>
+              <div class="pane-subhead"><h3>Select configured candidates</h3></div>
+              <div id="ar-candidates-box" class="ledger-list compact-pane">
+                <div class="empty-inline">Enable --enable-gateway to list configured candidates.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pane">
+            <div class="pane-head">
+              <h2>Measured comparison results</h2>
+              <span id="ar-runs-count" class="mono small muted">0 runs</span>
+            </div>
+            <div class="form-stack pane-pad">
+              <div id="ar-chart-box">
+                <div class="empty-inline">Run a comparison to plot actual measured latency and token counts.</div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table data-table-compact">
+                  <thead>
+                    <tr>
+                      <th>Candidate</th>
+                      <th>Status</th>
+                      <th>Latency</th>
+                      <th>Tokens</th>
+                      <th>Cost</th>
+                      <th>JSON / Tools</th>
+                      <th class="col-right">Eval</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ar-results-body">
+                    <tr><td colspan="7" class="empty-cell">No comparison results yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="pane-subhead"><h3>Outputs &amp; saved history</h3></div>
+              <div id="ar-history-list" class="ledger-list compact-pane"></div>
+              <pre id="ar-output-box" class="code-box">Select a comparison run to inspect actual candidate outputs and tool proposals.</pre>
+            </div>
           </div>
         </div>
       </section>
