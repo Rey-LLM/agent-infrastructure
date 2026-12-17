@@ -11,12 +11,13 @@
 </p>
 
 <p align="center">
-  <b>Local-first, open-source infrastructure for durable AI agent workflows, human approvals, offline replay, flight-recorder debugging, and free/budget model routing.</b>
+  <b>Local-first, open-source infrastructure for Agent Studio, interactive Playground, Multi-Agent Teams, Model Arena, durable workflows, human approvals, offline replay, and free/budget model routing.</b>
 </p>
 
 <p align="center">
   <a href="#quick-start-zero-api-credits-required">Quick Start</a> &middot;
   <a href="#why-agentos">Why AgentOS</a> &middot;
+  <a href="#agent-studio-playground-teams-templates--model-arena">Agent Studio &amp; Arena</a> &middot;
   <a href="#free--local-ai-gateway">Free &amp; Local AI</a> &middot;
   <a href="#visual-control-plane">Screenshots</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
@@ -39,12 +40,14 @@ This is a **release candidate** for evaluation. See [release notes](docs/release
 
 | Task | How AgentOS handles it |
 | --- | --- |
-| Try a workflow locally | `agentos init` and `agentos demo` run two deterministic checklist agents. |
-| Diagnose and resume a run | Inspect the first failure and export a redacted flight recorder. Offline replay marks missing data as incomplete. A checkpoint fork creates a new live run. |
-| Require signoff before a write | Durable approvals survive restarts. A fork requires its own approval before publishing a report. |
-| Limit model use | Compare routes with a dry run, then enforce shared call, token and cost limits in SQL. Unknown prices are excluded from capped routes. |
-| Protect credentials and private memory | Recognizable secrets are rejected on covered writes. Workflow steps cannot send private memory to public routes. Review exports before sharing. |
-| Integrate a Python application | The sync and async SDK depends only on Pydantic. The client refuses remote plain-HTTP credentials and redirects. |
+| Build & version AI agents without code | **Agent Studio** saves immutable versioned agent profiles with routing policies, pinned MCP/native tools, persistent memory, structured outputs, approval gates, SHA-256 portable bundles, A2A Agent Card exports, and workflow previews. |
+| Test & debug interactively | **Agent Playground** streams SSE responses, renders tool-call receipts, tracks tokens/costs/timelines/session memory/diagnosis, supports inline Approve/Deny/Retry/Cancel, and exports SHA-256 reports. |
+| Coordinate specialist agents safely | **Multi-Agent Teams** supports 6 bounded collaboration patterns (`supervisor_specialist`, `sequential`, `parallel`, `researcher_reviewer`, `developer_tester`, `planner_executor`) with static cycle validation, 4 context isolation policies, shared team budgets, and durable checkpoint resume. |
+| Compare models objectively | **Model Arena** benchmarks configured free, local, and explicitly authorized models side by side on actual measured latency, tokens, SQL ledger cost, JSON validity, tool calling, and eval scores. |
+| Try workflows & templates at $0 | `agentos demo` and **8 Agent Templates** run deterministically offline with zero LLM spend, or bind explicitly to authorized local models. |
+| Diagnose, approve & replay runs | Inspect root-cause diagnosis, export redacted flight recorders, require durable human approvals surviving restarts, and run zero-side-effect offline replays or checkpoint forks. |
+| Protect credentials & private memory | Recognizable secrets are rejected on covered writes (`422 secret_detected`). Private actor memory cannot egress to public model routes (`model_egress_denied`). |
+| Integrate a Python application | Sync and async SDK (`agentos-client`) depends only on Pydantic, covering workflows, Agent Studio, Playground streaming, Teams, Templates, and Model Arena. |
 
 ---
 
@@ -65,7 +68,7 @@ If port 8765 is busy when starting the server, add `--port 0` to `agentos serve`
 A fresh local profile produces output like this.
 
 ```text
-Local profile ready at schema 0011_schedule_cron_and_indexes.
+Local profile ready at schema 0012_agent_studio_teams_arena.
 Local profile ready (SQLite 3.55.0).
 Fixture run <run-id> succeeded.
 operator-checklist | migration | present
@@ -83,7 +86,19 @@ uv run --locked --all-packages agentos serve --profile local --enable-ui --enabl
 
 1. Open **`http://127.0.0.1:8765/ui`** in your browser.
 2. Paste the private bearer token from `~/.agentos/local.token` (or `<--data-dir>/local.token`) into the top connection bar.
-3. Click **Run Offline Demo Now** on the Overview screen, or open **Visual DAG Studio** to publish and run any of the 6 curated templates (including **Approval-Gated Publish** and **Multi-Agent Incident Triage**).
+3. Open **Agent Studio** to create and run versioned no-code agents, **Templates** to launch any of 8 ready-to-run agents/teams, **Playground** for streaming sessions, **Agent Teams** for multi-agent handoffs, **Model Arena** to compare configured models, or **Visual Workflow Studio** for durable DAGs.
+
+---
+
+## Agent Studio, Playground, Teams, Templates & Model Arena
+
+All five higher-level capabilities reuse AgentOS's existing SQL persistence (`0012_agent_studio_teams_arena`), Model Gateway, MemoryStore, ToolRegistry/MCP, approval gates, and trace spans without duplicating infrastructure:
+
+- **Agent Studio (`/api/v1/agents/*`)**: Create, edit, version, duplicate, validate, import/export (`PortableAgentBundle` with SHA-256 integrity), emit **A2A Agent Cards** (`/agent-card`), compile to workflow DAG previews, and run agents directly. Supports `free_only`, `local_only`, `budget_controlled`, `quality_first`, and `configured` routing; temperature/context/output bounds; persistent memory; pinned native & MCP tools; human approval gates; token/spend caps; and structured JSON schemas.
+- **Agent Playground (`/api/v1/playground/*`)**: Real-time SSE streaming (`/turns/stream`), persistent conversation history, live status, inline tool-call receipts, measured token/cost usage, cancellation and retry, execution timeline, error diagnosis, optimistic session memory (`StateRevision`), inline Approve/Deny, and exportable SHA-256 execution reports.
+- **Multi-Agent Teams (`/api/v1/teams/*`, `/api/v1/team-runs/*`)**: Assemble bounded teams across 6 patterns (`supervisor_specialist`, `sequential`, `parallel`, `researcher_reviewer`, `developer_tester`, `planner_executor`) with static cycle validation, explicit depth/handoff limits, 4 context isolation policies (`isolated`, `handoff_only`, `shared_read_only`, `shared_scoped`), team-wide budgets, durable stage checkpoints, and restart-safe approvals/resume.
+- **8 Agent Templates (`/api/v1/agent-templates/*`)**: Ready-to-run `Programming Assistant`, `Code Reviewer`, `Research Assistant`, `Document Analyst`, `Software Testing Agent`, `Technical Documentation Writer`, `Multi-Agent Project Planner` (3-agent team), and `Release Readiness Reviewer`. Clearly separates deterministic `offline_demo` ($0) runs from authorized `model_gateway` local inference.
+- **Model Arena (`/api/v1/arena/runs/*`)**: Benchmarks configured models on the identical prompt, reporting actual measured latency, token usage, SQL ledger API costs, structured JSON schema validity, tool-calling validity, and deterministic `expected_terms` eval scores. Paid candidates are blocked fail-closed (`paid_authorization_required`) unless explicitly authorized (`authorize_paid=true`).
 
 ### Try the Free & Local Model Gateway in One Command (No API Keys Needed)
 
@@ -130,6 +145,14 @@ All dashboard HTML, CSS, and JavaScript ship inside `agentos-server` with **zero
 
 <table>
   <tr>
+    <td width="50%"><img src="docs/images/agent-studio.png" alt="Agent Studio No-Code Builder" width="100%"><br><sub><b>Agent Studio (No-Code Builder)</b> — immutable version history, routing &amp; memory policies, auto-pinned tools/MCP, A2A Card export, and live local test output</sub></td>
+    <td width="50%"><img src="docs/images/playground.png" alt="Interactive Agent Playground" width="100%"><br><sub><b>Agent Playground</b> — SSE streaming thread, explicit execution-mode badge, inline tool-call table, retry/cancel, and tabbed Timeline/Usage/Memory/Diagnosis inspector</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/teams.png" alt="Multi-Agent Teams Workbench" width="100%"><br><sub><b>Multi-Agent Teams</b> — 6 bounded collaboration patterns, context isolation, SVG delegation topology preview, and structured handoffs ledger</sub></td>
+    <td width="50%"><img src="docs/images/arena.png" alt="Model Arena Comparison Workbench" width="100%"><br><sub><b>Model Arena</b> — measured SVG latency comparison, tokens, SQL cost, JSON schema &amp; eval checks, and fail-closed paid authorization gate</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/images/dashboard.png" alt="AgentOS Execution Overview (Dark Theme)" width="100%"><br><sub><b>Execution Overview (Dark)</b> — inline KPI telemetry ledger, real outcome distribution bar, recent runs table, and tool catalog</sub></td>
     <td width="50%"><img src="docs/images/studio.png" alt="Visual Workflow Studio IDE" width="100%"><br><sub><b>Visual Workflow Studio</b> — 3-pane IDE workbench with pan/zoom SVG canvas, Canvas/Split/JSON modes, live node lint, and 6 templates</sub></td>
   </tr>
@@ -140,16 +163,20 @@ All dashboard HTML, CSS, and JavaScript ship inside `agentos-server` with **zero
 </table>
 
 <details>
-<summary>More real captures: Light Theme, Trace Waterfall, Attempt Timeline &amp; 390px Mobile Viewport</summary>
+<summary>More real captures: 8 Agent Templates, Light Themes, Trace Waterfall, Attempt Timeline &amp; 390px Mobile Viewport</summary>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/dashboard-light.png" alt="AgentOS Execution Overview (Light Theme)" width="100%"><br><sub><b>Architectural Paper Light Theme</b> — full high-contrast dual theme persisted locally</sub></td>
+    <td width="50%"><img src="docs/images/templates.png" alt="8 Ready-to-Run Agent Templates" width="100%"><br><sub><b>8 Agent Templates</b> — deterministic Offline Demo ($0) clearly distinguished from Authorized Local/Free Model inference</sub></td>
+    <td width="50%"><img src="docs/images/agent-studio-light.png" alt="Agent Studio Architectural Paper Light Theme" width="100%"><br><sub><b>Agent Studio (Architectural Paper Light)</b> — synchronous dual theme persisted locally</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/dashboard-light.png" alt="AgentOS Execution Overview (Light Theme)" width="100%"><br><sub><b>Execution Overview (Light Theme)</b> — high-contrast achromatic light surfaces</sub></td>
     <td width="50%"><img src="docs/images/waterfall.png" alt="Synchronized Trace Waterfall" width="100%"><br><sub><b>Trace Waterfall</b> — synchronized execution graph and proportional span duration timeline</sub></td>
   </tr>
   <tr>
     <td width="68%"><img src="docs/images/attempts.png" alt="Run Inspector Attempt Timeline" width="100%"><br><sub><b>Attempt Timeline</b> — fenced attempts showing durable approval wait and post-approval resumption</sub></td>
-    <td width="32%"><img src="docs/images/mobile.png" alt="390px Mobile Viewport" width="100%"><br><sub><b>390px Narrow Viewport</b> — verified zero horizontal overflow across all 8 views</sub></td>
+    <td width="32%"><img src="docs/images/mobile.png" alt="390px Mobile Viewport" width="100%"><br><sub><b>390px Narrow Viewport</b> — verified zero horizontal overflow across all 13 views</sub></td>
   </tr>
 </table>
 
@@ -262,17 +289,16 @@ Every example below runs locally without paid API keys:
 
 ## Verified Capabilities & Transparent Limitations
 
-### Release checks on 16 December 2026
+### Release checks on 17 December 2026
 
 | Check | Result |
 | --- | --- |
-| Windows offline suite | 188 passed on Python 3.12.16 |
-| Linux and Windows | [GitHub Actions](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128) covers Python 3.12.16 and 3.13.18, plus a Linux bubblewrap probe |
-| Docker Compose on Ubuntu | Built the images, migrated PostgreSQL and checked readiness, anonymous denial and signed workspace access before and after restart |
-| Disposable PostgreSQL 17 and Qdrant | 51 passed, including lease recovery, tenant isolation and budget accounting |
-| Chrome 159 | Both Playwright journeys passed across desktop and narrow layouts |
-| Real local inference | One 24B model call through LM Studio completed the review workflow. The next request after restart returned `429 budget_exhausted` under a one-call cap. |
-| Distribution | Both wheels installed in a fresh environment. Profile initialization, diagnostics and the demo passed. |
+| Windows offline suite (`0012_agent_studio_teams_arena`) | **198 passed**, 55 deselected on Python 3.12.16 (includes Agent Studio, Playground SSE streaming, Multi-Agent Teams, 8 Templates, Model Arena, and Hosted RBAC/workspace isolation tests) |
+| Static checks & strict typing | `ruff check .`, `ruff format --check .` (145 files), `mypy packages` (69 source files), `node --check`, `git diff --check`, and secret scan all exit 0 |
+| Chrome 159 browser journeys | **3 of 3 Playwright journeys passed** across all 13 views (`1280px`, `768px`, `390px`) with zero page errors, zero external requests, and zero horizontal overflow |
+| Linux, PostgreSQL 17 & Compose CI | [Prior RC2 CI run](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128) passed on `1538ff6` (51 PG17/Qdrant tests + Linux bubblewrap probe + Compose); updated `0012_agent_studio_teams_arena` schema, PG17 Studio/Teams tenant isolation test, and Linux timeout-cleanup probe run on GitHub-hosted CI upon push |
+| Real local inference | One 24B model call through LM Studio completed the review workflow (`344 tokens`, `$0.00`); next request after restart returned `429 budget_exhausted` under a one-call cap |
+| Distribution | Both wheels (`agentos-client` with sole dependency `pydantic`, `agentos-server`) verified in a fresh environment on RC2 |
 
 See [release readiness](RELEASE_READINESS.md) for the exact scope, follow-up checks and GitHub Actions results.
 

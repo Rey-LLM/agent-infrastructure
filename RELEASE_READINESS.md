@@ -1,21 +1,20 @@
-# AgentOS v0.1.0rc2 Release Readiness Report
+# AgentOS Release Readiness Report
 
-## Decision on 16 December 2026
+## Decision on 17 December 2026
 
-**Ready for public evaluation as a release candidate.** Stable deployment approval remains open. The candidate uses Alembic head `0011_schedule_cron_and_indexes`. No migration was added in this review. See the [audit reconciliation](AUDIT_REPORT.md), [release notes](docs/releases/v0.1.0rc2.md) and [development status](DEVELOPMENT_STATUS.md).
+**Ready for public evaluation as a release candidate (post-`0.1.0rc2` Agent Studio, Playground, Multi-Agent Teams, Templates & Model Arena expansion).** Stable `v0.1.0` GA deployment approval remains open pending remaining gates below. The checkout advances Alembic head to **`0012_agent_studio_teams_arena`**. See the [audit reconciliation](AUDIT_REPORT.md), [release notes](docs/releases/v0.1.0rc2.md) and [development status](DEVELOPMENT_STATUS.md).
 
 ### What ran
 
 | Check | Evidence and scope |
 | --- | --- |
-| Windows x64, SQLite | 188 passed, 53 deselected locally on Python 3.12.16. CI coverage for Python 3.12.16 and 3.13.18. Includes fenced workers, interruption recovery, restart, replay, approval and restore tests. |
-| PostgreSQL 17 and Qdrant | 51 passed on disposable services. Includes hosted HTTP startup, workspace isolation, lease recovery and gateway accounting. |
-| Authentication | Local unauthenticated runs request returned 401. Hosted JWT and role checks, cross-workspace denials, public-key verification and restore checks passed. |
-| Local inference | The installed 24B model served through LM Studio passed strict discovery and completed [the workflow](examples/free-gateway/workflow.json) with both expected terms, one call, 344 tokens and zero configured cost. |
-| Restart and cost | After restart the successful run and checkpoint remained readable. A further request returned `429 budget_exhausted` under the one-call limit. This tests call persistence. Separate SQL tests cover monetary holds, contention and excessive counts. |
-| Chrome 159 | 2 of 2 Playwright journeys passed, including approval and denial, diagnosis, replay, narrow layouts and the gateway using loopback HTTP fixtures. |
-| Build and deployment | Both wheels and sdists built offline using files selected by the Docker allow-list. A clean Windows installation passed dependency validation, initialization, doctor and demo. Compose 5.8.1 validated the setup profile. Binary dependency resolution passed for Linux x86-64 and ARM64 in dry-run mode. Ubuntu CI built the images, migrated the database and verified 401, signed workspace access, UID 10001, read-only root and readiness before and after restart. |
-| GitHub Actions | Four Windows and Ubuntu interpreter jobs, disposable Ubuntu PostgreSQL, and an Ubuntu Compose deployment. The optional self-hosted Windows job runs only on manual dispatch. |
+| Windows x64, SQLite (`0012_agent_studio_teams_arena`) | **198 passed**, 55 deselected locally on Python 3.12.16. Covers Phases 1–12 plus Agent Studio, Playground SSE streaming/approvals/reports, Multi-Agent Teams (6 patterns, anti-loop, isolation, recovery), 8 Agent Templates, Model Arena (paid blocking, JSON/tools/evals), and hosted JWT RBAC + cross-workspace isolation tests. |
+| Static checks & typing | `ruff check .`, `ruff format --check .` (145 files), `mypy packages` (69 source files), `node --check`, `git diff --check`, and secret scan all exited 0. |
+| Chrome 159 (Playwright 1.66.0) | **3 of 3 Playwright journeys passed** across all 13 UI views (`1280px`, `768px`, `390px`) with zero page errors, zero external requests, zero horizontal overflow, and visually inspected captures in `docs/images/`. |
+| PostgreSQL 17, Qdrant, Linux probe & Compose | Prior `0.1.0rc2` run passed 51 disposable PG17/Qdrant tests, Ubuntu Compose restart check, and Linux bubblewrap probe ([RC2 Actions run](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128)). Updated `0012` migration, Studio/Teams PostgreSQL tenant isolation test, and Linux timeout descendant-cleanup probe run on GitHub-hosted CI upon push to `main`. |
+| Authentication & RBAC | Local unauthenticated requests return 401. Hosted JWT and role checks (`viewer` denied 403 on Studio/Templates/Arena/Playground approvals), cross-workspace 404 isolation (including cross-workspace team agent references), and MCP manifest digest pins verified. |
+| Local inference | The installed 24B model served through LM Studio passed strict discovery and completed [the workflow](examples/free-gateway/workflow.json) with both expected terms, one call, 344 tokens and zero configured cost; restart preserved checkpoint and rejected a second call with `429 budget_exhausted`. |
+| Build and distribution | Both RC2 wheels and sdists built offline from the Docker allow-list (`agentos-client` sole dependency: `pydantic`) and passed fresh Windows install, `doctor`, and `demo`. |
 
 The [RC2 Actions run](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128) targets application commit `1538ff6`. Local tests additionally cover Qdrant, Chrome and a loopback model. CI does not require a paid model credential.
 
@@ -36,6 +35,7 @@ The [RC2 Actions run](https://github.com/Rey-LLM/agent-infrastructure/actions/ru
 | **Phase 11: Hosted JWT/RBAC, backups & deployment** | Hosted mode (`--profile hosted --hosted-config` + PostgreSQL `AGENTOS_DATABASE_URL`), HS256/RS256 JWT verification, RBAC (`viewer`/`operator`/`admin`), multi-tenant PG17 isolation, atomic `agentos db backup`/`restore` with SHA-256 verification, non-root `Dockerfile` and `docker-compose.yml` | Hosted CLI, API, backup and Ubuntu Compose smoke tested | `test_postgres_foundation.py`, `test_operations_deployment.py`, `test_hardening_security.py` |
 | **Hardening: Secret protection & prompt-injection guards** | High-confidence secret rejection (`422 secret_detected`) on persisted writes & portable bundle imports, automatic complete-block PEM & credential redaction in trace attributes, approval reasons, and flight recorder exports, nonce boundary framing + heuristic prompt-injection telemetry spans (defense-in-depth, not complete security), workflow private-memory egress block (`model_egress_denied`), and SDK HTTP 3xx redirect denial | Verified | `test_hardening_security.py`, `test_persistence_guards.py`, `test_providers.py`, `test_free_budget_gateway.py`, `test_flight_recorder_and_templates.py`, `test_sdk_cli.py` |
 | **Phase 12: Reference journey, examples & packaging** | Full end-to-end reference journey (approve, deny, restart, artifact, replay, evals, metrics), runnable examples (`approval-workflow`, `sdk-quickstart`, `plugin`, `release-review`), isolated `0.1.0rc2` wheel build & smoke | Verified | `test_release_readiness.py`, isolated wheel smoke |
+| **Phase 13: Agent Studio, Playground, Multi-Agent Teams, Templates & Model Arena** | No-code versioned Agent Studio (`0012_agent_studio_teams_arena`, SHA-256 bundles, A2A Card export, workflow compile preview), SSE Agent Playground (tool calls, Timeline/Usage/Memory/Diagnosis, approvals, cancel/retry, SHA-256 reports), Multi-Agent Teams (6 patterns, cycle guard, 4 isolation modes, shared budgets, durable checkpoints/resume), 8 Agent Templates (`offline_demo` vs authorized local models), Model Arena (latency/tokens/SQL cost/JSON/tools/evals + fail-closed paid gate), and full SDK/UI parity | Verified locally (SQLite + Chrome 159); PG17 & Linux CI queued on push | `test_agent_studio.py`, `test_playground.py`, `test_teams.py`, `test_agent_templates.py`, `test_model_arena.py`, `test_studio_security.py`, `tests/browser/dashboard.spec.cjs` (3/3 journeys across 13 views) |
 
 ---
 
@@ -44,10 +44,10 @@ The [RC2 Actions run](https://github.com/Rey-LLM/agent-infrastructure/actions/ru
 The following checks remain open before a stable release.
 
 1. **Live Model Provider Smoke (`requires_live_provider`)**: `test_configured_live_smoke` was intentionally not executed to avoid unauthorized paid API spend. Run once with explicit operator budget authorization (`AGENTOS_LIVE_SMOKE=enabled`, `AGENTOS_LIVE_CONFIG=<one-call-capped-config>`).
-2. **Linux sandbox execution.** The fixed bubblewrap probe checks namespace separation, dropped capabilities, environment isolation, bounded scratch space, a read-only root and per-process limits. Runtime execution stays disabled pending aggregate resource enforcement, syscall policy, bounded output and process-tree cleanup.
-3. **Platform coverage.** Ubuntu CI exercises the evaluation Compose stack. Native ARM64, macOS and production load, recovery and operational hardening remain unverified.
+2. **Linux sandbox execution.** The fixed bubblewrap probe checks namespace separation, dropped capabilities, environment isolation, bounded scratch space, a read-only root, per-process limits, and timeout PID-namespace descendant cleanup (`--die-with-parent`). Runtime execution stays disabled (`available=False`) pending aggregate cgroup resource enforcement, seccomp syscall policy, and bounded output enforcement.
+3. **Platform coverage.** Ubuntu CI exercises the evaluation Compose stack and PostgreSQL service lane. Native ARM64, macOS and production load, recovery and operational hardening remain unverified.
 4. **Vector Embeddings**: The built-in `TermEmbeddings` uses deterministic 128-dimensional word hashing (no neural semantic embedding model) and one projector per local profile. Semantic embedding providers remain an opt-in future extension.
-5. **Browser coverage**. Local Chrome 159 on Windows passed both [browser journeys](docs/dashboard.md) (including 390px narrow viewport checks and the Free & Budget Model Gateway studio). Other engines, real mobile devices, and self-hosted CI execution remain unverified.
+5. **Browser coverage**. Local Chrome 159 on Windows passed all 3 [browser journeys](docs/dashboard.md) across all 13 views (including `390px` narrow viewport checks, Agent Studio, Playground, Teams, Templates, and Model Arena). Other engines, real mobile devices, and self-hosted CI execution remain unverified.
 
 ---
 

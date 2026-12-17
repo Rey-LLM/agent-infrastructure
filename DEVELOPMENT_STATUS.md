@@ -1,5 +1,25 @@
 # Development status
 
+## Agent Studio, Playground, Multi-Agent Teams, Templates & Model Arena (2026-12-17)
+
+Building on `0.1.0rc2` (`100d9b8`), this milestone expands AgentOS with five integrated authoring, collaboration, and evaluation capabilities reusing existing gateway, memory, tool broker, approval, SQL persistence, and observability layers under new portable Alembic schema head **`0012_agent_studio_teams_arena`**:
+
+- **Agent Studio (`agent_studio.py`, `agent_revisions`)**: No-code versioned agent profiles with routing policies (`free_only`, `local_only`, `budget_controlled`, `quality_first`, `configured`), temperature/context/output overrides, persistent memory, auto-pinned tools/MCP digests, human approval gates, token & spend caps, structured outputs, SHA-256 `PortableAgentBundle` export/import, **A2A Agent Card** export, and compile-to-workflow previews.
+- **Agent Playground (`playground_sessions`, `playground_turns`)**: Interactive SSE streaming (`/api/v1/playground/sessions/{id}/turns/stream`), conversation history, inline tool-call receipts, live execution status, token & SQL cost monitoring, cancellation/retry, Timeline/Usage/Memory/Diagnosis inspector, session memory (`StateRevision`), inline approvals, and SHA-256 execution reports.
+- **Multi-Agent Teams (`teams.py`, `team_revisions`, `team_runs`)**: Bounded collaboration across 6 patterns (`supervisor_specialist`, `sequential`, `parallel`, `researcher_reviewer`, `developer_tester`, `planner_executor`), static cycle detection (`TopologicalSorter`), max delegation depth & handoffs, 4 context isolation policies (`isolated`, `handoff_only`, `shared_read_only`, `shared_scoped`), team-wide budgets, durable stage checkpoints, and restart-safe approvals/resume.
+- **8 Agent Templates (`agent_templates.py`)**: Ready-to-run `Programming Assistant`, `Code Reviewer`, `Research Assistant`, `Document Analyst`, `Software Testing Agent`, `Technical Documentation Writer`, `Multi-Agent Project Planner` (3-agent team), and `Release Readiness Reviewer`, clearly separating deterministic `offline_demo` ($0) runs from authorized local `model_gateway` execution.
+- **Model Arena (`arena.py`, `arena_runs`)**: Side-by-side comparison across configured models reporting actual measured latency, tokens, SQL ledger costs, structured JSON validity, tool-calling validity, and deterministic `expected_terms` eval scores, blocking paid candidates fail-closed (`paid_authorization_required`) unless `authorize_paid=true`.
+- **SDK, Security & Platform Verification**: Full sync/async SDK parity in `agentos-client` (keeping `pydantic` as its sole dependency), hosted JWT RBAC + cross-workspace isolation + MCP digest-pin security tests (`tests/integration/test_studio_security.py`), Linux PID-namespace timeout descendant-cleanup probe (`tests/integration/test_linux_isolation.py`, keeping runtime sandbox `available=False`), and updated threat model (`docs/security/threat-model.md`).
+
+### Reproducible local validation (2026-12-17, Windows x64, Python 3.12.16)
+
+| Gate | Result |
+| --- | --- |
+| `pytest -q -m "not requires_services and not requires_live_provider and not requires_sandbox and not benchmark"` | Exit 0, **198 passed**, 55 deselected (up from 188 baseline; covers Studio, Playground SSE, Teams, 8 Templates, Model Arena, and Hosted RBAC/workspace isolation) |
+| `ruff check .`, `ruff format --check .`, `mypy packages`, `node --check .../app.js`, `git diff --check`, secret scan | Exit 0 (145 files formatted cleanly; 69 source files pass strict mypy; 0 secret hits) |
+| `npm.cmd test --prefix tests/browser` | Exit 0, **3/3 passed** in Chrome 159 (Playwright 1.66.0) across all 13 views at `1280px`, `768px`, and `390px` with zero page errors, zero external requests, and zero horizontal overflow; verified screenshots copied to `docs/images/{agent-studio,agent-studio-light,playground,templates,teams,arena}.png` |
+| PostgreSQL 17 service lane, Linux bubblewrap timeout probe & Ubuntu Compose on `0012` | Queued to run on GitHub-hosted CI upon push to `origin/main` (local Windows host lacks Linux bubblewrap and did not re-run local PG17 in this pass) |
+
 ## 0.1.0rc2 implementation
 
 The [Ubuntu Linux isolation probe and Docker job](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49784182716) passed on `d8c39b6`. The fixed probe gives no runtime execution permission. RC2 retains schema `0011_schedule_cron_and_indexes` and the current UI. Gateway changes cover admission performance, local discovery, cold starts and route validation before tool dispatch. Use `agentos doctor --gateway` for offline validation and `agentos models discover --require-local` against a running gateway.
@@ -33,7 +53,7 @@ See [audit](AUDIT_REPORT.md), [strategy](PRODUCT_STRATEGY.md), and [release gate
 
 ## Bootstrap and storage
 
-Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate` or `agentos db restore`. The packaged Alembic head is `0011_schedule_cron_and_indexes`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
+Use `uv python install 3.12.16`, then `uv sync --locked --all-packages --group dev`. On Windows `py -3.13 -m uv` is a tested invocation. Initialize with `uv run --locked --all-packages agentos init --profile local`. Stop existing servers before `agentos db migrate` or `agentos db restore`. The packaged Alembic head is `0012_agent_studio_teams_arena`. [Quick start](docs/quickstart.md) covers the loopback listener, authentication, and demo.
 
 ## Verified entry points
 
@@ -65,4 +85,4 @@ Commands below ran locally on Windows x64 with CPython 3.12.16 and 3.13.18, SQLi
 
 ## Open gates and next task
 
-Next, test cancellation and process-tree cleanup on a dedicated Linux host under aggregate CPU, memory and PID limits before considering a runtime sandbox. Keep untrusted execution disabled. Native ARM64, macOS, additional browser engines and authorized remote-provider checks remain open. See the [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
+Next, confirm the GitHub Actions Linux CI matrix (`ubuntu-latest` Python 3.12/3.13, `test_linux_isolation.py` timeout-cleanup probe, `postgres` lane with `0012_agent_studio_teams_arena` + Studio/Teams multi-tenant isolation test, and `compose` restart check) goes green, then add aggregate cgroup CPU/memory/PID enforcement and seccomp syscall filtering on a dedicated Linux host before considering a runtime sandbox. Keep untrusted execution disabled (`available=False`). Native ARM64, macOS, additional browser engines (Firefox/WebKit), and authorized remote-provider billing checks remain open. See the [roadmap](ROADMAP.md) and [threat model](docs/security/threat-model.md).
