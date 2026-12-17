@@ -292,7 +292,10 @@ test("connect, publish, replay, fork, approve, themes and multi-viewport respons
     await expect(byId("run-subpanel")).toContainText("uncaptured_memory");
 
     // Multi-viewport layout verification: Laptop (1280), Tablet (768), Mobile (390)
-    const allTabs = ["editor", "runs", "approvals", "observability", "gateway", "schedules", "security", "overview"];
+    const allTabs = [
+      "agents", "playground", "teams", "templates", "editor",
+      "runs", "approvals", "observability", "gateway", "arena", "schedules", "security", "overview",
+    ];
     for (const vp of [
       { name: "laptop", width: 1280, height: 800, shot: false },
       { name: "tablet", width: 768, height: 1024, shot: true },
@@ -527,6 +530,249 @@ test("free and budget model gateway catalog, chart, discovery, explain and token
     await expect(routeSelect.locator("option")).toHaveCount(2);
     await expect(page.locator("#gw-presets-list tr")).toHaveCount(presetCount);
     await expect(page.locator("#gateway-analytics-box .metric-kv")).toHaveCount(5);
+    expect(errors).toEqual([]);
+  } finally {
+    mockBackend.close();
+    if (app && app.exitCode == null && app.pid) {
+      const closed = once(app, "close");
+      app.kill();
+      await closed;
+    }
+    fs.rmSync(dir, { recursive: true, maxRetries: 30, retryDelay: 100 });
+  }
+});
+
+test("agent studio, playground streaming, templates, multi-agent teams, and model arena", async ({ page }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentos-browser-studio-"));
+  const profile = path.join(dir, "profile");
+  const args = ["--data-dir", profile];
+  let app;
+  const mockBackend = http.createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}");
+        const isStream = Boolean(parsed.stream);
+        const wantsSchema = Boolean(parsed.response_format);
+        const reply = wantsSchema
+          ? JSON.stringify({ summary: "Migration and rollback verified.", ready: true })
+          : "Migration steps and rollback checklist verified locally via AgentOS.";
+        if (isStream) {
+          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+          const chunks = ["Migration steps ", "and rollback checklist ", "verified locally via AgentOS."];
+          for (const piece of chunks) {
+            res.write("data: " + JSON.stringify({
+              id: "chatcmpl-stream-1",
+              model: "qwen2.5-local-gguf",
+              choices: [{ index: 0, delta: { content: piece }, finish_reason: null }],
+            }) + "\n\n");
+          }
+          res.write("data: " + JSON.stringify({
+            id: "chatcmpl-stream-1",
+            model: "qwen2.5-local-gguf",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 48, completion_tokens: 14, total_tokens: 62 },
+          }) + "\n\n");
+          res.write("data: [DONE]\n\n");
+          res.end();
+        } else {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            id: "chatcmpl-local-2",
+            model: "qwen2.5-local-gguf",
+            choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 44, completion_tokens: 16, total_tokens: 60 },
+          }));
+        }
+      });
+    } else if (req.url === "/api/chat" && req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}");
+        const wantsSchema = Boolean(parsed.format);
+        const reply = wantsSchema
+          ? JSON.stringify({ summary: "Rollback and migration checklist complete.", ready: true })
+          : "Ollama confirmed migration and rollback verification checks.";
+        setTimeout(() => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            model: "llama3.2",
+            message: { role: "assistant", content: reply },
+            done: true,
+            done_reason: "stop",
+            prompt_eval_count: 38,
+            eval_count: 13,
+          }));
+        }, 25);
+      });
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise(resolve => mockBackend.listen(0, "127.0.0.1", resolve));
+  const bport = mockBackend.address().port;
+  try {
+    fs.mkdirSync(output, { recursive: true });
+    execFileSync(cli, ["init", ...args], { windowsHide: true });
+    fs.writeFileSync(path.join(profile, "gateway.json"), JSON.stringify({
+      providers: {
+        llama_cpp_local: {
+          family: "llama_cpp",
+          model: "qwen2.5-local-gguf",
+          endpoint: `http://127.0.0.1:${bport}/v1/chat/completions`,
+          context_tokens: 8192,
+          tier: "local",
+          quality_tier: "high",
+          streaming: true,
+          tools: true,
+          structured: true,
+          price: { version: "local-zero", input_nanos: 0, output_nanos: 0 },
+        },
+        ollama_local: {
+          family: "ollama",
+          model: "llama3.2",
+          endpoint: `http://127.0.0.1:${bport}/api/chat`,
+          context_tokens: 8192,
+          tier: "local",
+          quality_tier: "standard",
+          streaming: false,
+          structured: true,
+          price: { version: "local-zero", input_nanos: 0, output_nanos: 0 },
+        },
+        paid_cloud: {
+          family: "openai",
+          model: "gpt-4.1",
+          secret_env: "AGENTOS_KEY_PAID_NEVER_CALLED",
+          context_tokens: 32768,
+          tier: "premium",
+          quality_tier: "high",
+          tools: true,
+          structured: true,
+          price: { version: "paid", input_nanos: 5000, output_nanos: 15000 },
+        },
+      },
+      routes: {
+        "local-studio": {
+          classification: "local",
+          default_mode: "local_only",
+          candidates: ["llama_cpp_local"],
+        },
+        "arena-bench": {
+          classification: "public",
+          default_mode: "free_only",
+          candidates: ["ollama_local", "paid_cloud"],
+        },
+      },
+      max_calls: 100,
+      max_tokens: 400000,
+      max_cost_nanos: 0,
+    }));
+
+    app = spawn(cli, ["serve", ...args, "--enable-ui", "--enable-gateway", "--port", "0"], { windowsHide: true });
+    const base = "http://127.0.0.1:" + await startingPort(app);
+    await expect.poll(async () => {
+      try { return (await fetch(base + "/health/ready")).ok; } catch { return false; }
+    }).toBe(true);
+
+    const token = fs.readFileSync(path.join(profile, "local.token"), "utf8").trim();
+    const errors = [];
+    page.on("pageerror", err => errors.push(err.name + ": " + err.message));
+    page.on("request", req => {
+      const url = new URL(req.url());
+      if (url.protocol !== "blob:" && url.origin !== base) errors.push("External request: " + req.url());
+    });
+    const byId = id => page.locator("#" + id);
+    const tab = name => page.locator('[data-tab="' + name + '"]').click();
+    const capture = async name => {
+      await expect(page.locator(".toast")).toHaveCount(0);
+      await page.screenshot({ path: path.join(output, name + ".png") });
+    };
+
+    await page.goto(base + "/ui");
+    await byId("token-input").fill(token);
+    await byId("connect-btn").click();
+    await expect(byId("quick-offline-demo")).toBeVisible();
+
+    // 1. Agent Studio: build, save, run live local model, inspect A2A Card & screenshot (dark + light)
+    await tab("agents");
+    await expect(byId("ag-route").locator("option")).toHaveCount(3);
+    await byId("ag-id").fill("release-auditor");
+    await byId("ag-name").fill("Release Auditor");
+    await byId("ag-exec-mode").selectOption("model_gateway");
+    await byId("ag-route").selectOption("local-studio");
+    await byId("ag-routing-mode").selectOption("local_only");
+    await byId("ag-mem-enabled").check();
+    const notesTool = page.locator('#ag-tools-box input[data-ag-tool="read_notes"]');
+    await notesTool.check();
+    await byId("ag-run-now-btn").click();
+    await expect(byId("ag-run-output")).toContainText("Migration steps and rollback checklist verified locally");
+    await expect(byId("ag-version-tag")).toContainText("v1 ·");
+    await capture("agent-studio");
+
+    await byId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await capture("agent-studio-light");
+    await byId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await byId("ag-card-btn").click();
+    await expect(byId("ag-run-output")).toContainText('"capabilities"');
+    await expect(byId("ag-run-output")).toContainText('"streaming": true');
+
+    // 2. Agent Playground: SSE streaming, tool-call visualization, Timeline / Usage / Memory / Diagnosis tabs
+    await byId("ag-open-pg-btn").click();
+    await expect(byId("tab-playground")).toBeVisible();
+    await byId("pg-input").fill("Stream a migration and rollback verification summary.");
+    await byId("pg-send-btn").click();
+    await expect(byId("pg-thread")).toContainText("Migration steps and rollback checklist verified locally");
+    await expect(byId("pg-thread")).toContainText("read_notes");
+    await expect(byId("pg-export-report-btn")).toBeEnabled();
+    await expect(byId("pg-timeline-box")).toContainText("tool:read_notes");
+    await capture("playground");
+
+    await page.locator('[data-pg-itab="usage"]').click();
+    await expect(byId("pg-usage-box")).toContainText("44");
+    await expect(byId("pg-usage-box")).toContainText("$0.00");
+    await page.locator('[data-pg-itab="memory"]').click();
+    await expect(byId("pg-memory-box")).toContainText("turn-1");
+    await page.locator('[data-pg-itab="diagnosis"]').click();
+    await expect(byId("pg-diagnosis-box")).toContainText("succeeded");
+
+    // 3. Agent Templates: verify all 8 templates, instantiate & run Multi-Agent Project Planner team
+    await tab("templates");
+    await expect(byId("tpl-count")).toHaveText("8");
+    await expect(byId("tpl-table-body").locator("tr")).toHaveCount(8);
+    await capture("templates");
+    const plannerRow = byId("tpl-table-body").locator("tr", { hasText: "Multi-Agent Project Planner" });
+    await plannerRow.getByRole("button", { name: "Instantiate & Run" }).click();
+
+    // 4. Multi-Agent Teams: verify team execution, delegation topology SVG, and structured handoffs
+    await expect(byId("tab-teams")).toBeVisible();
+    await expect(byId("tm-runs-list")).toContainText("project-planner-team");
+    await expect(byId("tm-run-detail")).toContainText("4/12 calls");
+    await expect(byId("tm-run-detail")).toContainText("specialists -> lead");
+    await expect(byId("tm-topology-svg").locator("rect")).toHaveCount(2);
+    await capture("teams");
+
+    // 5. Model Arena: compare 2 local models + blocked paid model, inspect SVG latency chart & eval scores
+    await tab("arena");
+    await expect(byId("ar-banner")).toContainText("Model Gateway active");
+    const paidCheckbox = page.locator('#ar-candidates-box input[data-ar-provider="paid_cloud"]');
+    await paidCheckbox.check();
+    await byId("ar-schema").fill("summary:string, ready:boolean");
+    await byId("ar-run-btn").click();
+    await expect(byId("ar-results-body").locator("tr")).toHaveCount(3);
+    await expect(byId("ar-results-body")).toContainText("paid_authorization_required");
+    await expect(byId("ar-results-body").locator("tr", { hasText: "llama_cpp_local" })).toContainText("json:ok");
+    await expect(byId("ar-results-body").locator("tr", { hasText: "ollama_local" })).toContainText("json:ok");
+    await expect(byId("ar-chart-box").locator("svg.chart-svg")).toBeVisible();
+    await expect(byId("ar-chart-box")).toContainText("llama_cpp_local");
+    await expect(byId("ar-chart-box")).toContainText("ollama_local");
+    await capture("arena");
+
     expect(errors).toEqual([]);
   } finally {
     mockBackend.close();

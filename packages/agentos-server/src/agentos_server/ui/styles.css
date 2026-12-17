@@ -251,11 +251,17 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .check-inline {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
+}
+.check-inline input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
 }
 
 .segmented {
@@ -447,6 +453,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+.arena-split {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.42fr);
+  gap: 16px;
+  align-items: start;
 }
 
 /* DATA TABLES */
@@ -899,6 +911,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   flex-direction: column;
   min-width: 0;
 }
+#tab-agents .agent-rail .run-list {
+  flex: 0 1 auto;
+  max-height: 44%;
+  min-height: 110px;
+}
 .rail-subhead {
   padding: 8px 12px;
   background: var(--surface-subtle);
@@ -1027,7 +1044,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .agent-studio-grid { grid-template-columns: 220px minmax(0, 1fr); }
   .agent-run-rail { grid-column: 1 / -1; border-left: none; border-top: 1px solid var(--border); }
   .playground-shell { grid-template-columns: 220px minmax(0, 1fr); }
-  .gateway-telemetry-grid { grid-template-columns: 1fr; }
+  .gateway-telemetry-grid, .arena-split { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 1024px) {

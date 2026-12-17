@@ -3089,6 +3089,10 @@
   async function loadPlaygroundSession(sessionId) {
     state.pgSessionId = sessionId;
     state.pgDetail = await api("GET", "/api/v1/playground/sessions/" + sessionId);
+    if (state.pgDetail && state.pgDetail.session) {
+      const idx = state.pgSessions.findIndex((s) => s.id === state.pgDetail.session.id);
+      if (idx >= 0) state.pgSessions[idx] = state.pgDetail.session;
+    }
     const turns = state.pgDetail.turns || [];
     if (!turns.some((t) => t.id === state.pgSelectedTurnId)) {
       state.pgSelectedTurnId = turns.length ? turns[turns.length - 1].id : null;
@@ -3865,7 +3869,7 @@
       td3.textContent = r.latency_ms + " ms";
       const td4 = document.createElement("td");
       td4.className = "mono";
-      td4.textContent = r.total_tokens != null ? (r.input_tokens + "/" + r.output_tokens + " (" + r.total_tokens + ")") : "—";
+      td4.textContent = r.total_tokens != null ? (r.total_tokens + " tok") : "—";
       const td5 = document.createElement("td");
       td5.className = "mono";
       td5.textContent = r.cost_usd ? formatUsd(r.cost_usd) : (r.is_free ? "$0.00" : "—");
@@ -4610,12 +4614,15 @@
           description: "Inspect release checklist status for a component",
           parameters: { fields: { component: "string" } },
         }] : [],
-        candidates: selected.map((el) => ({
-          label: el.dataset.arProvider + "@" + el.dataset.arRoute,
-          route: el.dataset.arRoute,
-          provider: el.dataset.arProvider,
-          routing_mode: el.dataset.arLocal === "true" ? "local_only" : (el.dataset.arFree === "true" ? "free_only" : "configured"),
-        })),
+        candidates: selected.map((el) => {
+          const dup = selected.filter((x) => x.dataset.arProvider === el.dataset.arProvider).length > 1;
+          return {
+            label: dup ? (el.dataset.arProvider + "@" + el.dataset.arRoute) : el.dataset.arProvider,
+            route: el.dataset.arRoute,
+            provider: el.dataset.arProvider,
+            routing_mode: el.dataset.arLocal === "true" ? "local_only" : (el.dataset.arFree === "true" ? "free_only" : "configured"),
+          };
+        }),
       };
       const res = await api("POST", "/api/v1/arena/runs", body);
       state.selectedArenaId = res.id;

@@ -320,11 +320,17 @@
                 <h2>Memory, tools &amp; permitted capabilities</h2>
                 <span class="small muted">Reuses AgentOS MemoryStore and ToolRegistry (including MCP)</span>
               </div>
-              <div class="form-grid">
+              <div class="toolbar">
                 <label class="check-inline">
                   <input id="ag-mem-enabled" type="checkbox">
                   <span>Enable persistent memory</span>
                 </label>
+                <label class="check-inline">
+                  <input id="ag-mem-autosave" type="checkbox">
+                  <span>Auto-save turn summary</span>
+                </label>
+              </div>
+              <div class="form-grid">
                 <div class="field-group">
                   <label class="field-label" for="ag-mem-mode">Memory retrieval</label>
                   <select id="ag-mem-mode">
@@ -340,10 +346,6 @@
                   <label class="field-label" for="ag-mem-query">Default query</label>
                   <input id="ag-mem-query" type="text" placeholder="Optional query">
                 </div>
-                <label class="check-inline">
-                  <input id="ag-mem-autosave" type="checkbox">
-                  <span>Auto-save turn summary</span>
-                </label>
               </div>
               <div class="field-group">
                 <span class="field-label">Permitted capabilities</span>
@@ -370,11 +372,13 @@
                 <h2>Approvals, budgets &amp; structured output</h2>
                 <span class="small muted">Fail-closed execution bounds</span>
               </div>
-              <div class="form-grid">
+              <div class="toolbar">
                 <label class="check-inline">
                   <input id="ag-require-approval" type="checkbox">
                   <span>Require human approval gate</span>
                 </label>
+              </div>
+              <div class="form-grid">
                 <div class="field-group">
                   <label class="field-label" for="ag-max-tokens">Token budget / run</label>
                   <input id="ag-max-tokens" class="mono" type="number" min="64" max="2000000" value="4096">
@@ -889,7 +893,7 @@
           Connect to inspect configured Model Gateway candidates. Paid candidates remain blocked unless explicitly authorized below.
         </div>
 
-        <div class="split-2">
+        <div class="arena-split">
           <div class="pane">
             <div class="pane-head"><h2>Comparison task &amp; candidates</h2></div>
             <div class="form-stack pane-pad">
