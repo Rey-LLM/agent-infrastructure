@@ -1,12 +1,12 @@
 [project]
 name = "agentos-client"
-version = "0.1.0rc2"
+version = "0.2.0b1"
 description = "Zero-server-dependency Python SDK, v1 contracts, and CLI for AgentOS"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["ai-agents", "agent-orchestration", "model-gateway", "mcp", "workflow", "cli", "sdk"]
+keywords = ["ai-agents", "agent-studio", "multi-agent", "agent-orchestration", "model-gateway", "model-arena", "mcp", "workflow", "cli", "sdk"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

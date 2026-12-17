@@ -1,13 +1,16 @@
 # Changelog
 
-## Unreleased (post-0.1.0rc2)
+## 0.2.0-beta.1 (`0.2.0b1` — 2026-12-17)
+
+First public beta pre-release; see [docs/releases/v0.2.0-beta.1.md](docs/releases/v0.2.0-beta.1.md) for installation, migration (`0011` -> `0012`), verification evidence, and pre-release limitations.
 
 - Add **Agent Studio** (`/api/v1/agents/*`, Alembic migration `0012_agent_studio_teams_arena`): no-code visual builder for immutable versioned agent profiles with routing policies (`free_only`, `local_only`, `budget_controlled`, `quality_first`, `configured`), temperature/context/output controls, persistent memory, auto-pinned tools & MCP digests, human approval gates, token & nanodollar budgets, structured JSON output, SHA-256 `PortableAgentBundle` export/import, A2A Agent Card export (`/agent-card`), and compile-to-workflow previews.
 - Add **Agent Playground** (`/api/v1/playground/*`): interactive SSE streaming (`/turns/stream`), persistent conversation history, tool-call visualization, token & SQL cost telemetry, cancellation & retry controls, tabbed Timeline/Usage/Memory/Diagnosis inspector, session memory (`StateRevision`), inline approvals, and SHA-256 execution reports.
 - Add **Multi-Agent Teams** (`/api/v1/teams/*`, `/api/v1/team-runs/*`): bounded orchestration across 6 collaboration patterns (`supervisor_specialist`, `sequential`, `parallel`, `researcher_reviewer`, `developer_tester`, `planner_executor`), static cycle validation (`TopologicalSorter`), max delegation depth/handoffs, 4 context isolation policies (`isolated`, `handoff_only`, `shared_read_only`, `shared_scoped`), team-wide budgets, durable stage checkpoints, SVG delegation topology preview, and restart-safe approvals/resume.
 - Add **8 Agent Templates** (`/api/v1/agent-templates/*`): `Programming Assistant`, `Code Reviewer`, `Research Assistant`, `Document Analyst`, `Software Testing Agent`, `Technical Documentation Writer`, `Multi-Agent Project Planner` (3-agent team), and `Release Readiness Reviewer`, distinguishing deterministic `offline_demo` ($0) execution from authorized local `model_gateway` inference.
 - Add **Model Arena** (`/api/v1/arena/runs/*`): side-by-side comparison across configured models with actual measured latency (SVG bar chart), token consumption, SQL ledger costs, structured output validity, tool-calling validity, deterministic `expected_terms` eval scores, and fail-closed paid authorization (`paid_authorization_required`).
-- Add sync/async SDK parity in `agentos-client` (maintaining `pydantic` as its sole dependency), hosted JWT RBAC + cross-workspace isolation + MCP digest-pin security tests (`test_studio_security.py`), a Linux PID-namespace timeout descendant-cleanup probe (`test_linux_isolation.py`, keeping untrusted execution disabled), and a 3rd Playwright E2E journey verifying all 13 UI views across desktop, tablet, and mobile viewports.
+- Add sync/async SDK parity in `agentos-client` (maintaining `pydantic` as its sole dependency), hosted JWT RBAC + cross-workspace isolation + MCP digest-pin + POSIX `0o600` config permission security tests (`test_studio_security.py`), a Linux PID-namespace timeout descendant-cleanup probe (`test_linux_isolation.py`, keeping untrusted execution disabled), and a 3rd Playwright E2E journey verifying all 13 UI views across desktop, tablet, and mobile viewports.
+- Synchronize `agentos-client`, `agentos-server`, `examples/plugin`, and `uv.lock` to `0.2.0b1` (Git tag `v0.2.0-beta.1`).
 
 ## 0.1.0rc2
 

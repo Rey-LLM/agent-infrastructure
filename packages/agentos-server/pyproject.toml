@@ -1,7 +1,7 @@
 [project]
 name = "agentos-server"
-version = "0.1.0rc2"
-description = "Local-first durable AI agent workflow engine, Free & Budget Model Gateway, approvals, replay, and control plane"
+version = "0.2.0b1"
+description = "Local-first Agent Studio, interactive Playground, Multi-Agent Teams, Model Arena, durable workflow engine, Free & Budget Model Gateway, and control plane"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -17,7 +17,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "agentos-client==0.1.0rc2",
+    "agentos-client==0.2.0b1",
     "aiohttp>=3.13.4,<4",
     "aiosqlite>=0.22,<1",
     "alembic>=1.18,<2",

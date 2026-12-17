@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f855a.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab.svg" alt="Python 3.12 | 3.13">
-  <a href="docs/releases/v0.1.0rc2.md"><img src="https://img.shields.io/badge/release-v0.1.0rc2-d97706.svg" alt="Release: v0.1.0rc2"></a>
+  <a href="docs/releases/v0.2.0-beta.1.md"><img src="https://img.shields.io/badge/pre--release-v0.2.0--beta.1-d97706.svg" alt="Pre-Release: v0.2.0-beta.1"></a>
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Rey-LLM/agent-infrastructure/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/client%20deps-pydantic%20only-0d9488.svg" alt="agentos-client dependency: pydantic only">
 </p>
@@ -30,9 +30,9 @@
 
 ## Overview
 
-**AgentOS v0.1.0rc2** runs Python agent workflows locally with SQLite or in hosted mode with PostgreSQL and JWT authentication. It records each node attempt, human decision and checkpoint so you can inspect a failed run and choose where to resume. The built-in demo needs no model credentials.
+**AgentOS v0.2.0-beta.1** (`0.2.0b1`) runs AI agents, multi-agent teams, Model Arena comparisons, and durable Python workflows locally with SQLite or in hosted mode with PostgreSQL and JWT authentication. It records each node attempt, human decision, and checkpoint so you can inspect failures, compare models honestly, and choose where to resume. The built-in demo and all 8 templates work offline with zero model credentials.
 
-This is a **release candidate** for evaluation. See [release notes](docs/releases/v0.1.0rc2.md) and [verification and open gates](RELEASE_READINESS.md) before deployment.
+This is a **public beta pre-release** for developer evaluation — not a stable production release. See [v0.2.0-beta.1 release notes](docs/releases/v0.2.0-beta.1.md) and [verification and open gates](RELEASE_READINESS.md) before deployment.
 
 ---
 
@@ -280,7 +280,7 @@ Every example below runs locally without paid API keys:
 
 ## Documentation Index
 
-- **Project & Release**: [v0.1.0rc2 Release Notes](docs/releases/v0.1.0rc2.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DESIGN.md](DESIGN.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Project & Release**: [v0.2.0-beta.1 Pre-Release Notes](docs/releases/v0.2.0-beta.1.md) · [v0.1.0rc2 Notes](docs/releases/v0.1.0rc2.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DESIGN.md](DESIGN.md) · [ROADMAP.md](ROADMAP.md) · [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) · [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) · [RELEASE_READINESS.md](RELEASE_READINESS.md) · [AUDIT_REPORT.md](AUDIT_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Guides & Operations**: [Local Quick Start](docs/quickstart.md) · [Hosted Deployment & Backups](docs/deployment.md) · [Local Performance Measurements](docs/performance.md)
 - **Subsystems**: [Free & Budget Model Gateway](docs/model-gateway.md) · [Memory & Session State](docs/memory.md) · [Tool Broker, Plugins & MCP](docs/tool-broker.md) · [Approvals, Artifacts & Sandbox](docs/security/approvals.md) · [Evaluations, Tracing & Analytics](docs/observability.md) · [Checkpoints, Replay, Flight Recorder & Schedules](docs/recovery-and-scheduling.md) · [Python SDK & CLI](docs/sdk-and-cli.md) · [Web Dashboard & Browser Tests](docs/dashboard.md)
 - **Security & Community**: [Threat Model](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
@@ -289,22 +289,22 @@ Every example below runs locally without paid API keys:
 
 ## Verified Capabilities & Transparent Limitations
 
-### Release checks on 17 December 2026
+### Pre-release checks (`v0.2.0-beta.1`, 17 December 2026)
 
 | Check | Result |
 | --- | --- |
-| Windows offline suite (`0012_agent_studio_teams_arena`) | **198 passed**, 55 deselected on Python 3.12.16 (includes Agent Studio, Playground SSE streaming, Multi-Agent Teams, 8 Templates, Model Arena, and Hosted RBAC/workspace isolation tests) |
+| Offline test suite (`0012_agent_studio_teams_arena`) | **199 passed**, 55 deselected locally on Windows Python 3.12.16 (includes Agent Studio, Playground SSE streaming, Multi-Agent Teams, 8 Templates, Model Arena, Hosted RBAC/workspace isolation, and POSIX `0o600` config permission checks) |
+| GitHub Actions CI (`4793faf`) | [Run `50052668154`](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/50052668154) passed all **6/6 required jobs**: Ubuntu & Windows Python 3.12.16 / 3.13.18 offline suites, Ubuntu Linux bubblewrap isolation + timeout cleanup probe, Ubuntu disposable PostgreSQL 17 service lane (`0012` Studio/Teams tenant isolation), and Ubuntu Docker Compose build/migration/auth/restart check |
 | Static checks & strict typing | `ruff check .`, `ruff format --check .` (145 files), `mypy packages` (69 source files), `node --check`, `git diff --check`, and secret scan all exit 0 |
 | Chrome 159 browser journeys | **3 of 3 Playwright journeys passed** across all 13 views (`1280px`, `768px`, `390px`) with zero page errors, zero external requests, and zero horizontal overflow |
-| Linux, PostgreSQL 17 & Compose CI | [Prior RC2 CI run](https://github.com/Rey-LLM/agent-infrastructure/actions/runs/49785290128) passed on `1538ff6` (51 PG17/Qdrant tests + Linux bubblewrap probe + Compose); updated `0012_agent_studio_teams_arena` schema, PG17 Studio/Teams tenant isolation test, and Linux timeout-cleanup probe run on GitHub-hosted CI upon push |
 | Real local inference | One 24B model call through LM Studio completed the review workflow (`344 tokens`, `$0.00`); next request after restart returned `429 budget_exhausted` under a one-call cap |
-| Distribution | Both wheels (`agentos-client` with sole dependency `pydantic`, `agentos-server`) verified in a fresh environment on RC2 |
+| Distribution (`0.2.0b1`) | Both `0.2.0b1` wheels (`agentos-client` with sole dependency `pydantic`, `agentos-server`) and sdists built and verified in a fresh isolated environment (`uv pip check`, `agentos --version`, `init`, `doctor`, `demo`) |
 
-See [release readiness](RELEASE_READINESS.md) for the exact scope, follow-up checks and GitHub Actions results.
+See [release readiness](RELEASE_READINESS.md) and [v0.2.0-beta.1 release notes](docs/releases/v0.2.0-beta.1.md) for the exact scope and GitHub Actions results.
 
 ### Transparent Limitations & Open Release Gates
 
-AgentOS is currently a **release candidate (`v0.1.0rc2`)** with no claimed external production adoption. The following boundaries remain explicitly open before `v0.1.0` GA (see [RELEASE_READINESS.md](RELEASE_READINESS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md)):
+AgentOS is currently a **public beta pre-release (`v0.2.0-beta.1` / `0.2.0b1`)** with no claimed external production adoption. The following boundaries remain explicitly open before stable GA (see [RELEASE_READINESS.md](RELEASE_READINESS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md)):
 
 1. **Guardrails have limits.** Models can follow malicious instructions in retrieved content. Secret detection is heuristic. Review inputs and exported records before sharing them.
 2. **Untrusted code execution remains disabled (fail-closed).** `PolicyEnforcedSandbox` validates commands, paths, timeouts, and network flags and constructs Linux isolation arguments, but always returns `sandbox_unavailable` until a real Linux isolation executor is implemented and verified on Linux.
