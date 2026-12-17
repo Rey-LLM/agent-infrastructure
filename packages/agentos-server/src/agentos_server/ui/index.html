@@ -82,6 +82,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.2" r="2.6"/><path d="M2.5 13.5c.8-2.6 2.8-4 5.5-4s4.7 1.4 5.5 4"/></svg>
           <span class="nav-text">Agent Studio</span>
         </button>
+        <button class="nav-item" data-tab="playground" title="Interactive Agent Playground">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v8H6l-3.5 2.5V3zM5.5 6.5h5M5.5 8.8h3.5"/></svg>
+          <span class="nav-text">Playground</span>
+        </button>
         <button class="nav-item" data-tab="editor" title="Visual Workflow Studio">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="4.5" height="4" rx="1"/><rect x="10" y="9.5" width="4.5" height="4" rx="1"/><path d="M6 4.5h2.5v7H10M10.5 4h3.5M12.25 2.25v3.5"/></svg>
           <span class="nav-text">Workflow Studio</span>
@@ -401,6 +405,90 @@
               </div>
               <div id="ag-run-status" class="small muted">Save and run to execute against the real AgentOS runtime.</div>
               <pre id="ag-run-output" class="code-box">Execution output, tool receipts, token/cost telemetry, or A2A Agent Card will appear here.</pre>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- AGENT PLAYGROUND -->
+      <section id="tab-playground" class="panel panel-flush" aria-label="Interactive Agent Playground">
+        <div class="playground-shell">
+          <aside class="agent-rail" aria-label="Playground Sessions">
+            <div class="rail-header">
+              <div class="rail-title-row">
+                <h2>Playground</h2>
+                <button id="refresh-playground" class="btn btn-xs" type="button">Refresh</button>
+              </div>
+              <div class="form-stack">
+                <select id="pg-agent-select" aria-label="Agent for new session"></select>
+                <button id="pg-new-session-btn" class="btn btn-primary btn-xs" type="button">New Session</button>
+              </div>
+            </div>
+            <div id="pg-sessions-list" class="run-list">
+              <div class="empty-inline">Create an agent in Agent Studio, then start a Playground session.</div>
+            </div>
+          </aside>
+
+          <div class="playground-main">
+            <div class="debugger-head">
+              <div class="debugger-title-block">
+                <h1 id="pg-session-title">Agent Playground</h1>
+                <span id="pg-session-meta" class="mono small muted">Select or start a session to stream responses, inspect tool calls, and monitor measured tokens and costs.</span>
+              </div>
+              <div class="toolbar">
+                <span id="pg-live-status" class="status-inline">
+                  <span class="status-dot dot-muted" aria-hidden="true"></span>
+                  <span class="status-label">Idle</span>
+                </span>
+                <button id="pg-export-report-btn" class="btn btn-sm" type="button" disabled>Export Report</button>
+              </div>
+            </div>
+
+            <div id="pg-thread" class="pg-thread" aria-live="polite">
+              <div class="empty-inline">No conversation turns yet. Send a message below to run your configured agent.</div>
+            </div>
+
+            <div class="pg-composer">
+              <div class="toolbar">
+                <select id="pg-mode-override" class="select-compact" aria-label="Execution mode override">
+                  <option value="">Mode: Agent default</option>
+                  <option value="offline_demo">Override: Offline Demo ($0)</option>
+                  <option value="model_gateway">Override: Model Gateway</option>
+                </select>
+                <input id="pg-mem-query" type="text" placeholder="Optional memory query override…" aria-label="Memory query override">
+                <button id="pg-cancel-btn" class="btn btn-danger btn-xs" type="button" disabled>Cancel</button>
+                <button id="pg-send-btn" class="btn btn-primary btn-sm" type="button">Send (Stream)</button>
+              </div>
+              <textarea id="pg-input" class="code-editor tiny-editor" placeholder="Message the configured agent… (Ctrl+Enter to send)" aria-label="Playground message"></textarea>
+            </div>
+          </div>
+
+          <aside class="studio-inspector" aria-label="Playground Inspector">
+            <div class="inspector-tabs pg-inspector-tabs" role="tablist">
+              <button class="pg-itab active" data-pg-itab="timeline" role="tab" aria-selected="true" type="button">Timeline</button>
+              <button class="pg-itab" data-pg-itab="usage" role="tab" aria-selected="false" type="button">Usage</button>
+              <button class="pg-itab" data-pg-itab="memory" role="tab" aria-selected="false" type="button">Memory</button>
+              <button class="pg-itab" data-pg-itab="diagnosis" role="tab" aria-selected="false" type="button">Diagnosis</button>
+            </div>
+            <div id="pg-itab-timeline" class="pg-itab-pane active">
+              <div id="pg-timeline-box" class="ledger-list">
+                <div class="empty-inline">Execution timeline appears here after running a turn.</div>
+              </div>
+            </div>
+            <div id="pg-itab-usage" class="pg-itab-pane">
+              <div id="pg-usage-box" class="form-stack">
+                <div class="empty-inline">Measured token counts and SQL ledger costs appear here.</div>
+              </div>
+            </div>
+            <div id="pg-itab-memory" class="pg-itab-pane">
+              <div id="pg-memory-box" class="form-stack">
+                <div class="empty-inline">Linked session state snapshot appears here.</div>
+              </div>
+            </div>
+            <div id="pg-itab-diagnosis" class="pg-itab-pane">
+              <div id="pg-diagnosis-box" class="form-stack">
+                <div class="empty-inline">Error diagnosis and remediation hints appear here.</div>
+              </div>
             </div>
           </aside>
         </div>

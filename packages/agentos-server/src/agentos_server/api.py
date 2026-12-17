@@ -18,7 +18,12 @@ from agentos.agents import (
     AgentRevision,
     AgentSpec,
     AgentSummary,
+    PlaygroundApprovalRequest,
+    PlaygroundReport,
     PlaygroundSessionCreate,
+    PlaygroundSessionDetail,
+    PlaygroundSessionView,
+    PlaygroundStreamEvent,
     PlaygroundTurnRequest,
     PlaygroundTurnView,
     PortableAgentBundle,
@@ -1079,6 +1084,172 @@ def create_app(
             request=turn_req,
             request_id=request.state.request_id,
         )
+
+    # Agent Playground endpoints
+    @app.post(
+        "/api/v1/playground/sessions",
+        status_code=201,
+        response_model=PlaygroundSessionView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PlaygroundSessionCreate.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def create_playground_session(
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundSessionView:
+        body = await read_json(request, PlaygroundSessionCreate)
+        async with engine.begin() as db:
+            return await PlaygroundRepository(
+                db, scope.workspace_id, scope.actor_id
+            ).create_session(body)
+
+    @app.get("/api/v1/playground/sessions", response_model=list[PlaygroundSessionView])
+    async def list_playground_sessions(
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[PlaygroundSessionView]:
+        async with engine.connect() as db:
+            return await PlaygroundRepository(db, scope.workspace_id, scope.actor_id).list_sessions(
+                limit=limit
+            )
+
+    @app.get("/api/v1/playground/sessions/{session_id}", response_model=PlaygroundSessionDetail)
+    async def get_playground_session(
+        session_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundSessionDetail:
+        async with engine.connect() as db:
+            return await PlaygroundRepository(db, scope.workspace_id, scope.actor_id).get_detail(
+                session_id
+            )
+
+    @app.post(
+        "/api/v1/playground/sessions/{session_id}/turns",
+        response_model=PlaygroundTurnView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PlaygroundTurnRequest.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def run_playground_turn(
+        session_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundTurnView:
+        body = await read_json(request, PlaygroundTurnRequest)
+        return await agent_runtime.run_playground_turn(
+            workspace_id=scope.workspace_id,
+            actor_id=scope.actor_id,
+            session_id=session_id,
+            request=body,
+            request_id=request.state.request_id,
+        )
+
+    @app.post(
+        "/api/v1/playground/sessions/{session_id}/turns/stream",
+        response_class=StreamingResponse,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PlaygroundTurnRequest.model_json_schema()}
+                },
+            }
+        },
+        responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    )
+    async def stream_playground_turn(
+        session_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> StreamingResponse:
+        body = await read_json(request, PlaygroundTurnRequest)
+        events = agent_runtime.run_playground_turn_stream(
+            workspace_id=scope.workspace_id,
+            actor_id=scope.actor_id,
+            session_id=session_id,
+            request=body,
+            request_id=request.state.request_id,
+        )
+        first = await anext(events)
+
+        async def stream_body() -> AsyncIterator[str]:
+            async with aclosing(events):
+                yield "data: " + first.model_dump_json(exclude_none=True) + "\n\n"
+                try:
+                    async for event in events:
+                        yield "data: " + event.model_dump_json(exclude_none=True) + "\n\n"
+                except (AgentStudioError, ProviderError, SQLAlchemyError) as exc:
+                    code = (
+                        exc.code
+                        if isinstance(exc, (AgentStudioError, ProviderError))
+                        else "storage_unavailable"
+                    )
+                    failure = PlaygroundStreamEvent(
+                        type="error", turn_id=first.turn_id, code=code, detail=str(exc)
+                    )
+                    yield "data: " + failure.model_dump_json(exclude_none=True) + "\n\n"
+
+        return StreamingResponse(stream_body(), media_type="text/event-stream")
+
+    @app.post("/api/v1/playground/turns/{turn_id}/cancel", response_model=PlaygroundTurnView)
+    async def cancel_playground_turn(
+        turn_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundTurnView:
+        return await agent_runtime.cancel_turn(scope.workspace_id, scope.actor_id, turn_id)
+
+    @app.post("/api/v1/playground/turns/{turn_id}/retry", response_model=PlaygroundTurnView)
+    async def retry_playground_turn(
+        turn_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundTurnView:
+        return await agent_runtime.retry_turn(
+            scope.workspace_id, scope.actor_id, turn_id, request.state.request_id
+        )
+
+    @app.post(
+        "/api/v1/playground/turns/{turn_id}/approve",
+        response_model=PlaygroundTurnView,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": PlaygroundApprovalRequest.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def approve_playground_turn(
+        turn_id: RunId,
+        request: Request,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundTurnView:
+        body = await read_json(request, PlaygroundApprovalRequest)
+        return await agent_runtime.decide_turn_approval(
+            scope.workspace_id, scope.actor_id, turn_id, body, request.state.request_id
+        )
+
+    @app.get("/api/v1/playground/sessions/{session_id}/report", response_model=PlaygroundReport)
+    async def export_playground_report(
+        session_id: RunId,
+        scope: Annotated[LocalPrincipal, Depends(workspace_scope)],
+    ) -> PlaygroundReport:
+        async with engine.connect() as db:
+            return await PlaygroundRepository(db, scope.workspace_id, scope.actor_id).build_report(
+                session_id
+            )
 
     @app.get("/api/v1/approvals", response_model=list[ApprovalRequestView])
     async def list_approvals(

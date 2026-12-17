@@ -166,6 +166,12 @@
     agents: [],
     selectedAgentId: null,
     selectedAgentRevision: null,
+    pgSessions: [],
+    pgSessionId: null,
+    pgDetail: null,
+    pgSelectedTurnId: null,
+    pgActiveTurnId: null,
+    pgAbort: null,
     selectedArtifact: null,
     lastSessionRev: 0,
     cmdIndex: 0,
@@ -2750,11 +2756,521 @@
     return id;
   }
 
+  // AGENT PLAYGROUND LOGIC
+  function openPlaygroundInspector(name) {
+    document.querySelectorAll(".pg-itab").forEach((b) => {
+      const active = b.dataset.pgItab === name;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    document.querySelectorAll(".pg-itab-pane").forEach((p) => {
+      p.classList.toggle("active", p.id === "pg-itab-" + name);
+    });
+  }
+
+  function renderPlaygroundInspector() {
+    const detail = state.pgDetail;
+    const tBox = $("pg-timeline-box");
+    const uBox = $("pg-usage-box");
+    const mBox = $("pg-memory-box");
+    const dBox = $("pg-diagnosis-box");
+    tBox.replaceChildren();
+    uBox.replaceChildren();
+    mBox.replaceChildren();
+    dBox.replaceChildren();
+
+    if (!detail) {
+      [tBox, uBox, mBox, dBox].forEach((b) => {
+        const e = document.createElement("div");
+        e.className = "empty-inline";
+        e.textContent = "Select or create a session.";
+        b.appendChild(e);
+      });
+      return;
+    }
+
+    const turns = detail.turns || [];
+    const activeTurn = turns.find((t) => t.id === state.pgSelectedTurnId) || turns[turns.length - 1] || null;
+
+    // Timeline
+    if (!activeTurn || !(activeTurn.timeline || []).length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No timeline stages yet.";
+      tBox.appendChild(e);
+    } else {
+      activeTurn.timeline.forEach((step) => {
+        const row = document.createElement("div");
+        row.className = "ledger-row";
+        const meta = document.createElement("div");
+        meta.className = "ledger-meta";
+        const nm = document.createElement("span");
+        nm.className = "ledger-title mono";
+        nm.textContent = step.stage;
+        const sb = document.createElement("span");
+        sb.className = "ledger-sub";
+        sb.textContent = step.detail;
+        meta.append(nm, sb);
+        const right = document.createElement("div");
+        right.className = "toolbar";
+        right.appendChild(statusIndicator(step.status));
+        const ms = document.createElement("span");
+        ms.className = "mono small muted";
+        ms.textContent = (step.duration_ms || 0) + " ms";
+        right.appendChild(ms);
+        row.append(meta, right);
+        tBox.appendChild(row);
+      });
+    }
+
+    // Usage & Cost
+    let totalIn = 0;
+    let totalOut = 0;
+    let totalNanos = 0n;
+    let allPriced = true;
+    turns.forEach((t) => {
+      totalIn += Number(t.input_tokens || 0);
+      totalOut += Number(t.output_tokens || 0);
+      if (t.charged_nanos == null) allPriced = false;
+      else totalNanos += BigInt(t.charged_nanos);
+    });
+    const metrics = document.createElement("div");
+    metrics.className = "inline-metrics";
+    [
+      ["Turns", String(turns.length)],
+      ["Input tok", String(totalIn)],
+      ["Output tok", String(totalOut)],
+      ["Total cost", allPriced ? formatNanos(totalNanos.toString()) : "unpriced"],
+    ].forEach(([k, v]) => {
+      const kv = document.createElement("div");
+      kv.className = "metric-kv";
+      const ke = document.createElement("span");
+      ke.className = "metric-k";
+      ke.textContent = k;
+      const ve = document.createElement("span");
+      ve.className = "metric-v";
+      ve.textContent = v;
+      kv.append(ke, ve);
+      metrics.appendChild(kv);
+    });
+    uBox.appendChild(metrics);
+    if (activeTurn) {
+      const pre = document.createElement("pre");
+      pre.className = "code-box";
+      pre.textContent = JSON.stringify({
+        turn_index: activeTurn.turn_index,
+        execution_mode: activeTurn.execution_mode,
+        provider: activeTurn.provider,
+        model: activeTurn.model,
+        routing_mode: activeTurn.routing_mode,
+        input_tokens: activeTurn.input_tokens,
+        output_tokens: activeTurn.output_tokens,
+        cost_usd: activeTurn.cost_usd,
+        elapsed_ms: activeTurn.elapsed_ms,
+      }, null, 2);
+      uBox.appendChild(pre);
+    }
+
+    // Session Memory
+    const memMeta = document.createElement("div");
+    memMeta.className = "mono small muted";
+    memMeta.textContent = "state_session=" + detail.session.state_session_id + " · rev=" + detail.session_state_revision;
+    const memPre = document.createElement("pre");
+    memPre.className = "code-box";
+    memPre.textContent = JSON.stringify(detail.session_state || {}, null, 2);
+    mBox.append(memMeta, memPre);
+
+    // Diagnosis
+    if (!activeTurn || !activeTurn.diagnosis) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "Diagnosis updates automatically after each turn.";
+      dBox.appendChild(e);
+    } else {
+      const diag = activeTurn.diagnosis;
+      const head = document.createElement("div");
+      head.className = "toolbar";
+      head.append(statusIndicator(activeTurn.status), tagInline(diag.category, activeTurn.status === "failed" ? "err" : ""));
+      const p = document.createElement("p");
+      p.textContent = diag.summary;
+      const ul = document.createElement("ul");
+      ul.className = "diag-list";
+      (diag.remediations || []).forEach((r) => {
+        const li = document.createElement("li");
+        li.textContent = r;
+        ul.appendChild(li);
+      });
+      dBox.append(head, p, ul);
+    }
+  }
+
+  function renderPlaygroundThread() {
+    const thread = $("pg-thread");
+    thread.replaceChildren();
+    const detail = state.pgDetail;
+    if (!detail) {
+      $("pg-session-title").textContent = "Agent Playground";
+      $("pg-session-meta").textContent = "Select or start a session to stream responses, inspect tool calls, and monitor measured tokens and costs.";
+      $("pg-export-report-btn").disabled = true;
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "Select or create a session from the left rail.";
+      thread.appendChild(e);
+      renderPlaygroundInspector();
+      return;
+    }
+
+    $("pg-session-title").textContent = detail.session.title;
+    $("pg-session-meta").textContent = detail.agent.agent_id + " v" + detail.agent.version +
+      " · default=" + detail.agent.spec.execution_mode + " · state=" + detail.session.state_session_id;
+    $("pg-export-report-btn").disabled = false;
+
+    const turns = detail.turns || [];
+    if (!turns.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "Session ready. Send a message below to execute " + detail.agent.spec.name + ".";
+      thread.appendChild(e);
+      renderPlaygroundInspector();
+      return;
+    }
+
+    turns.forEach((turn) => {
+      const card = document.createElement("div");
+      card.className = "pg-turn";
+      card.dataset.turnId = turn.id;
+
+      const uRow = document.createElement("div");
+      uRow.className = "pg-turn-user";
+      const uTxt = document.createElement("div");
+      uTxt.className = "pg-msg-text";
+      uTxt.textContent = "Turn #" + turn.turn_index + ": " + turn.user_message;
+      const uTags = document.createElement("div");
+      uTags.className = "toolbar";
+      uTags.append(
+        tagInline(turn.execution_mode === "offline_demo" ? "OFFLINE DEMO" : "MODEL GATEWAY", turn.execution_mode === "offline_demo" ? "warn" : "free"),
+        statusIndicator(turn.status)
+      );
+      uRow.append(uTxt, uTags);
+
+      const body = document.createElement("div");
+      body.className = "pg-turn-body";
+      const msg = document.createElement("div");
+      msg.className = "pg-msg-text";
+      msg.textContent = turn.assistant_message || (turn.status === "waiting_approval" ? "Paused at human approval gate." : (turn.error_code ? "Error: " + turn.error_code : "No text output."));
+      body.appendChild(msg);
+
+      if (turn.structured_output) {
+        const pre = document.createElement("pre");
+        pre.className = "code-box";
+        pre.textContent = JSON.stringify(turn.structured_output, null, 2);
+        body.appendChild(pre);
+      }
+
+      if (turn.tool_calls && turn.tool_calls.length) {
+        const wrap = document.createElement("div");
+        wrap.className = "table-wrap";
+        const tbl = document.createElement("table");
+        tbl.className = "data-table data-table-compact";
+        const thead = document.createElement("thead");
+        const hr = document.createElement("tr");
+        ["Tool", "Effect", "State", "Digest", "Duration"].forEach((h) => {
+          const th = document.createElement("th");
+          th.textContent = h;
+          hr.appendChild(th);
+        });
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+        const tbody = document.createElement("tbody");
+        turn.tool_calls.forEach((tc) => {
+          const tr = document.createElement("tr");
+          const td1 = document.createElement("td");
+          td1.className = "mono";
+          td1.textContent = tc.tool;
+          const td2 = document.createElement("td");
+          td2.className = "mono muted";
+          td2.textContent = tc.effect;
+          const td3 = document.createElement("td");
+          td3.appendChild(statusIndicator(tc.state));
+          const td4 = document.createElement("td");
+          td4.className = "mono muted";
+          td4.textContent = tc.output_digest ? tc.output_digest.slice(0, 12) : (tc.error_code || "—");
+          const td5 = document.createElement("td");
+          td5.className = "mono muted";
+          td5.textContent = (tc.duration_ms || 0) + " ms";
+          tr.append(td1, td2, td3, td4, td5);
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        body.appendChild(wrap);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "pg-turn-meta";
+      const stats = document.createElement("span");
+      stats.className = "mono small muted";
+      const tok = (turn.input_tokens || 0) + (turn.output_tokens || 0);
+      stats.textContent = (turn.provider || "—") + " · " + tok + " tok · " +
+        (turn.cost_usd ? formatUsd(turn.cost_usd) : "unpriced") + " · " + (turn.elapsed_ms || 0) + " ms";
+      const actions = document.createElement("div");
+      actions.className = "toolbar";
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.className = "btn btn-xs";
+      inspectBtn.type = "button";
+      inspectBtn.textContent = "Inspect";
+      inspectBtn.addEventListener("click", () => {
+        state.pgSelectedTurnId = turn.id;
+        renderPlaygroundInspector();
+      });
+      actions.appendChild(inspectBtn);
+
+      if (turn.status === "waiting_approval") {
+        const apprBtn = document.createElement("button");
+        apprBtn.className = "btn btn-primary btn-xs";
+        apprBtn.type = "button";
+        apprBtn.textContent = "Approve";
+        apprBtn.addEventListener("click", async () => {
+          try {
+            const res = await api("POST", "/api/v1/playground/turns/" + turn.id + "/approve", { decision: "approve", reason: "Approved in Playground" });
+            state.pgSelectedTurnId = res.id;
+            toast("Approved and resumed turn", "ok");
+            await loadPlaygroundSession(detail.session.id);
+          } catch (err) { toast(err.message, "err"); }
+        });
+        const denyBtn = document.createElement("button");
+        denyBtn.className = "btn btn-danger btn-xs";
+        denyBtn.type = "button";
+        denyBtn.textContent = "Deny";
+        denyBtn.addEventListener("click", async () => {
+          try {
+            const res = await api("POST", "/api/v1/playground/turns/" + turn.id + "/approve", { decision: "deny", reason: "Denied in Playground" });
+            state.pgSelectedTurnId = res.id;
+            toast("Denied pending turn", "ok");
+            await loadPlaygroundSession(detail.session.id);
+          } catch (err) { toast(err.message, "err"); }
+        });
+        actions.append(apprBtn, denyBtn);
+      } else if (["succeeded", "failed", "cancelled"].includes(turn.status)) {
+        const retryBtn = document.createElement("button");
+        retryBtn.className = "btn btn-xs";
+        retryBtn.type = "button";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", async () => {
+          try {
+            setStatusInline("pg-live-status", "running", "Retrying…");
+            const res = await api("POST", "/api/v1/playground/turns/" + turn.id + "/retry");
+            state.pgSelectedTurnId = res.id;
+            setStatusInline("pg-live-status", res.status, res.status);
+            toast("Retry turn " + res.status, res.status === "succeeded" ? "ok" : "err");
+            await loadPlaygroundSession(detail.session.id);
+          } catch (err) {
+            setStatusInline("pg-live-status", "err", "Error");
+            toast(err.message, "err");
+          }
+        });
+        actions.appendChild(retryBtn);
+      }
+      meta.append(stats, actions);
+      card.append(uRow, body, meta);
+      thread.appendChild(card);
+    });
+    thread.scrollTop = thread.scrollHeight;
+    renderPlaygroundInspector();
+  }
+
+  async function loadPlaygroundSession(sessionId) {
+    state.pgSessionId = sessionId;
+    state.pgDetail = await api("GET", "/api/v1/playground/sessions/" + sessionId);
+    const turns = state.pgDetail.turns || [];
+    if (!turns.some((t) => t.id === state.pgSelectedTurnId)) {
+      state.pgSelectedTurnId = turns.length ? turns[turns.length - 1].id : null;
+    }
+    renderPlaygroundSessionsList();
+    renderPlaygroundThread();
+  }
+
+  function renderPlaygroundSessionsList() {
+    const list = $("pg-sessions-list");
+    list.replaceChildren();
+    if (!state.pgSessions.length) {
+      const e = document.createElement("div");
+      e.className = "empty-inline";
+      e.textContent = "No sessions yet. Select an agent above and click New Session.";
+      list.appendChild(e);
+      return;
+    }
+    state.pgSessions.forEach((s) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "run-row" + (state.pgSessionId === s.id ? " selected" : "");
+      const top = document.createElement("div");
+      top.className = "run-row-top";
+      const nm = document.createElement("span");
+      nm.className = "run-row-wf";
+      nm.textContent = s.title;
+      top.append(nm, tagInline(s.turn_count + "t"));
+      const sub = document.createElement("span");
+      sub.className = "mono small muted";
+      sub.textContent = s.agent_id + " · " + s.id.slice(0, 8);
+      row.append(top, sub);
+      row.addEventListener("click", () => loadPlaygroundSession(s.id).catch((err) => toast(err.message, "err")));
+      list.appendChild(row);
+    });
+  }
+
+  async function refreshPlayground() {
+    const [agents, sessions] = await Promise.all([
+      api("GET", "/api/v1/agents"),
+      api("GET", "/api/v1/playground/sessions"),
+    ]);
+    state.agents = agents;
+    state.pgSessions = sessions;
+    const sel = $("pg-agent-select");
+    const prev = sel.value || state.selectedAgentId || "";
+    sel.replaceChildren();
+    if (!agents.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "No agents saved yet";
+      sel.appendChild(o);
+    } else {
+      agents.forEach((a) => {
+        const o = document.createElement("option");
+        o.value = a.agent_id + "|" + a.revision;
+        o.textContent = a.name + " (v" + a.version + " · " + a.execution_mode + ")";
+        sel.appendChild(o);
+      });
+      const match = Array.from(sel.options).find((o) => o.value === prev || o.value.startsWith(prev + "|"));
+      if (match) sel.value = match.value;
+    }
+    renderPlaygroundSessionsList();
+    if (state.pgSessionId && sessions.some((s) => s.id === state.pgSessionId)) {
+      await loadPlaygroundSession(state.pgSessionId);
+    } else if (sessions.length) {
+      await loadPlaygroundSession(sessions[0].id);
+    } else {
+      state.pgDetail = null;
+      renderPlaygroundThread();
+    }
+  }
+
+  async function sendPlaygroundMessageStream() {
+    const message = $("pg-input").value.trim();
+    if (!message) return;
+    if (!state.pgSessionId) {
+      const selVal = $("pg-agent-select").value;
+      if (!selVal) return toast("Create an agent in Agent Studio first.", "err");
+      const [aid, rev] = selVal.split("|");
+      const created = await api("POST", "/api/v1/playground/sessions", { agent_id: aid, agent_revision: rev });
+      state.pgSessionId = created.id;
+      await refreshPlayground();
+    }
+    const payload = { message };
+    const modeOv = $("pg-mode-override").value;
+    if (modeOv) payload.execution_mode_override = modeOv;
+    const memQ = $("pg-mem-query").value.trim();
+    if (memQ) payload.memory_query = memQ;
+
+    $("pg-input").value = "";
+    $("pg-send-btn").disabled = true;
+    $("pg-cancel-btn").disabled = false;
+    setStatusInline("pg-live-status", "running", "Streaming…");
+
+    const thread = $("pg-thread");
+    const liveCard = document.createElement("div");
+    liveCard.className = "pg-turn";
+    const uRow = document.createElement("div");
+    uRow.className = "pg-turn-user";
+    const uTxt = document.createElement("div");
+    uTxt.className = "pg-msg-text";
+    uTxt.textContent = "Live turn: " + message;
+    uRow.append(uTxt, statusIndicator("running"));
+    const body = document.createElement("div");
+    body.className = "pg-turn-body";
+    const liveMsg = document.createElement("div");
+    liveMsg.className = "pg-msg-text";
+    liveMsg.textContent = "";
+    body.appendChild(liveMsg);
+    liveCard.append(uRow, body);
+    thread.appendChild(liveCard);
+    thread.scrollTop = thread.scrollHeight;
+
+    const controller = new AbortController();
+    state.pgAbort = controller;
+    state.pgActiveTurnId = null;
+
+    try {
+      const resp = await fetch("/api/v1/playground/sessions/" + state.pgSessionId + "/turns/stream", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + state.token, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        credentials: "omit",
+        signal: controller.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        const errText = await resp.text();
+        let errMsg = "HTTP " + resp.status;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed && parsed.title) errMsg = parsed.code + ": " + parsed.title;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let finalTurn = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const frame of parts) {
+          const line = frame.trim();
+          if (!line.startsWith("data: ")) continue;
+          const ev = JSON.parse(line.slice(6));
+          if (ev.turn_id) state.pgActiveTurnId = ev.turn_id;
+          if (ev.type === "delta" && ev.text) {
+            liveMsg.textContent += ev.text;
+            thread.scrollTop = thread.scrollHeight;
+          } else if (ev.type === "status" && ev.status) {
+            setStatusInline("pg-live-status", ev.status, ev.detail || ev.status);
+          } else if (ev.turn) {
+            finalTurn = ev.turn;
+            state.pgSelectedTurnId = ev.turn.id;
+            setStatusInline("pg-live-status", ev.turn.status, ev.turn.status);
+          }
+        }
+      }
+      if (finalTurn && finalTurn.status === "failed") {
+        toast("Turn failed: " + (finalTurn.error_code || "error"), "err");
+      }
+      await loadPlaygroundSession(state.pgSessionId);
+    } catch (err) {
+      if (err.name === "AbortError") {
+        setStatusInline("pg-live-status", "cancelled", "Cancelled");
+      } else {
+        setStatusInline("pg-live-status", "err", "Failed");
+        toast(err.message, "err");
+      }
+      if (state.pgSessionId) await loadPlaygroundSession(state.pgSessionId);
+    } finally {
+      state.pgAbort = null;
+      state.pgActiveTurnId = null;
+      $("pg-send-btn").disabled = false;
+      $("pg-cancel-btn").disabled = true;
+    }
+  }
+
   let currentTab = "overview";
   let loading = 0;
   const loaders = {
     overview: refreshOverview,
     agents: refreshAgentStudio,
+    playground: refreshPlayground,
     editor: refreshWorkflows,
     runs: () => Promise.all([refreshRuns(), state.selectedRunId && inspectRun(state.selectedRunId)]),
     approvals: refreshApprovals,
@@ -2814,6 +3330,7 @@
       { label: "Go to Overview", group: "nav", run: () => openTab("overview") },
       { label: "Go to Visual Workflow Studio", group: "nav", run: () => openTab("editor") },
       { label: "Go to Agent Studio (No-Code Builder)", group: "nav", run: () => openTab("agents") },
+      { label: "Go to Agent Playground (Streaming Chat)", group: "nav", run: () => openTab("playground") },
       { label: "Go to Runs & Execution Debugger", group: "nav", run: () => openTab("runs") },
       { label: "Go to Approvals & Artifacts", group: "nav", run: () => openTab("approvals") },
       { label: "Go to Free & Budget Model Gateway", group: "nav", run: () => openTab("gateway") },
@@ -3199,9 +3716,65 @@
       $("ag-run-now-btn").disabled = false;
     }
   });
-  $("ag-open-pg-btn").addEventListener("click", () => {
-    if (document.querySelector('[data-tab="playground"]')) openTab("playground");
-    else toast("Run right here or open Playground once available.", "ok");
+  $("ag-open-pg-btn").addEventListener("click", async () => {
+    try {
+      const aid = state.selectedAgentId || agentIdInput();
+      const rev = state.selectedAgentRevision;
+      if (aid && rev) {
+        const created = await api("POST", "/api/v1/playground/sessions", { agent_id: aid, agent_revision: rev });
+        state.pgSessionId = created.id;
+      }
+      await openTab("playground");
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  // Agent Playground actions
+  document.querySelectorAll(".pg-itab").forEach((btn) => {
+    btn.addEventListener("click", () => openPlaygroundInspector(btn.dataset.pgItab));
+  });
+  $("pg-new-session-btn").addEventListener("click", async () => {
+    try {
+      const selVal = $("pg-agent-select").value;
+      if (!selVal) throw new Error("Save an agent in Agent Studio first.");
+      const [aid, rev] = selVal.split("|");
+      const created = await api("POST", "/api/v1/playground/sessions", { agent_id: aid, agent_revision: rev });
+      state.pgSessionId = created.id;
+      toast("Started new Playground session", "ok");
+      await refreshPlayground();
+    } catch (err) { toast(err.message, "err"); }
+  });
+  $("pg-send-btn").addEventListener("click", () => {
+    sendPlaygroundMessageStream().catch((err) => toast(err.message, "err"));
+  });
+  $("pg-input").addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      $("pg-send-btn").click();
+    }
+  });
+  $("pg-cancel-btn").addEventListener("click", async () => {
+    const turnId = state.pgActiveTurnId;
+    if (state.pgAbort) state.pgAbort.abort();
+    if (turnId) {
+      try {
+        await api("POST", "/api/v1/playground/turns/" + turnId + "/cancel");
+        toast("Turn cancelled", "ok");
+      } catch (_) {}
+    }
+  });
+  $("pg-export-report-btn").addEventListener("click", async () => {
+    if (!state.pgSessionId) return;
+    try {
+      const report = await api("GET", "/api/v1/playground/sessions/" + state.pgSessionId + "/report");
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "playground-report-" + state.pgSessionId.slice(0, 10) + ".json";
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Exported SHA-256 report (" + report.sha256.slice(0, 10) + ")", "ok");
+    } catch (err) { toast(err.message, "err"); }
   });
 
   // Visual Workflow Studio actions

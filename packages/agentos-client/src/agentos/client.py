@@ -7,6 +7,7 @@ import http.client
 import json
 import ssl
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -21,6 +22,12 @@ from agentos.agents import (
     AgentRevision,
     AgentSpec,
     AgentSummary,
+    PlaygroundApprovalRequest,
+    PlaygroundReport,
+    PlaygroundSessionCreate,
+    PlaygroundSessionDetail,
+    PlaygroundSessionView,
+    PlaygroundStreamEvent,
     PlaygroundTurnRequest,
     PlaygroundTurnView,
     PortableAgentBundle,
@@ -738,6 +745,98 @@ class AgentOSClient:
         )
         return self._parse(PlaygroundTurnView, data)
 
+    # Agent Playground
+    def create_playground_session(
+        self, request: PlaygroundSessionCreate | dict[str, Any]
+    ) -> PlaygroundSessionView:
+        data = self._request_bytes(
+            "POST", "/api/v1/playground/sessions", body=self._encode_json(request)
+        )
+        return self._parse(PlaygroundSessionView, data)
+
+    def list_playground_sessions(self, *, limit: int = 50) -> list[PlaygroundSessionView]:
+        data = self._request_bytes(
+            "GET", "/api/v1/playground/sessions", query={"limit": str(limit)}
+        )
+        return self._parse_list(PlaygroundSessionView, data)
+
+    def get_playground_session(self, session_id: str) -> PlaygroundSessionDetail:
+        data = self._request_bytes("GET", f"/api/v1/playground/sessions/{session_id}")
+        return self._parse(PlaygroundSessionDetail, data)
+
+    def send_playground_turn(
+        self, session_id: str, request: PlaygroundTurnRequest | dict[str, Any]
+    ) -> PlaygroundTurnView:
+        data = self._request_bytes(
+            "POST",
+            f"/api/v1/playground/sessions/{session_id}/turns",
+            body=self._encode_json(request),
+        )
+        return self._parse(PlaygroundTurnView, data)
+
+    def stream_playground_turn(
+        self, session_id: str, request: PlaygroundTurnRequest | dict[str, Any]
+    ) -> Iterator[PlaygroundStreamEvent]:
+        body = self._encode_json(request)
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        with closing(self._connect()) as conn:
+            conn.request(
+                "POST",
+                f"{self._prefix}/api/v1/playground/sessions/{session_id}/turns/stream",
+                body=body,
+                headers=headers,
+            )
+            resp = conn.getresponse()
+            if 300 <= resp.status < 400:
+                raise AgentOSError(resp.status, "redirect_denied", "Redirects are not followed")
+            if resp.status >= 400:
+                raw = resp.read()
+                try:
+                    prob = Problem.model_validate_json(raw)
+                    raise AgentOSError(prob.status, prob.code, prob.title, prob.request_id)
+                except AgentOSError:
+                    raise
+                except Exception:
+                    raise AgentOSError(
+                        resp.status, "http_error", resp.reason or "Request failed"
+                    ) from None
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if text.startswith("data: "):
+                    yield PlaygroundStreamEvent.model_validate_json(text[6:])
+
+    def cancel_playground_turn(self, turn_id: str) -> PlaygroundTurnView:
+        data = self._request_bytes("POST", f"/api/v1/playground/turns/{turn_id}/cancel")
+        return self._parse(PlaygroundTurnView, data)
+
+    def retry_playground_turn(self, turn_id: str) -> PlaygroundTurnView:
+        data = self._request_bytes("POST", f"/api/v1/playground/turns/{turn_id}/retry")
+        return self._parse(PlaygroundTurnView, data)
+
+    def approve_playground_turn(
+        self,
+        turn_id: str,
+        decision: Literal["approve", "deny"],
+        *,
+        reason: str | None = None,
+    ) -> PlaygroundTurnView:
+        body = PlaygroundApprovalRequest(decision=decision, reason=reason)
+        data = self._request_bytes(
+            "POST",
+            f"/api/v1/playground/turns/{turn_id}/approve",
+            body=self._encode_json(body),
+        )
+        return self._parse(PlaygroundTurnView, data)
+
+    def export_playground_report(self, session_id: str) -> PlaygroundReport:
+        data = self._request_bytes("GET", f"/api/v1/playground/sessions/{session_id}/report")
+        return self._parse(PlaygroundReport, data)
+
 
 class AsyncAgentOSClient:
     """Async facade over AgentOSClient with full API parity and zero extra runtime dependencies."""
@@ -1029,3 +1128,39 @@ class AsyncAgentOSClient:
         revision: str | None = None,
     ) -> PlaygroundTurnView:
         return await asyncio.to_thread(self._sync.run_agent, agent_id, request, revision=revision)
+
+    async def create_playground_session(
+        self, request: PlaygroundSessionCreate | dict[str, Any]
+    ) -> PlaygroundSessionView:
+        return await asyncio.to_thread(self._sync.create_playground_session, request)
+
+    async def list_playground_sessions(self, *, limit: int = 50) -> list[PlaygroundSessionView]:
+        return await asyncio.to_thread(self._sync.list_playground_sessions, limit=limit)
+
+    async def get_playground_session(self, session_id: str) -> PlaygroundSessionDetail:
+        return await asyncio.to_thread(self._sync.get_playground_session, session_id)
+
+    async def send_playground_turn(
+        self, session_id: str, request: PlaygroundTurnRequest | dict[str, Any]
+    ) -> PlaygroundTurnView:
+        return await asyncio.to_thread(self._sync.send_playground_turn, session_id, request)
+
+    async def cancel_playground_turn(self, turn_id: str) -> PlaygroundTurnView:
+        return await asyncio.to_thread(self._sync.cancel_playground_turn, turn_id)
+
+    async def retry_playground_turn(self, turn_id: str) -> PlaygroundTurnView:
+        return await asyncio.to_thread(self._sync.retry_playground_turn, turn_id)
+
+    async def approve_playground_turn(
+        self,
+        turn_id: str,
+        decision: Literal["approve", "deny"],
+        *,
+        reason: str | None = None,
+    ) -> PlaygroundTurnView:
+        return await asyncio.to_thread(
+            self._sync.approve_playground_turn, turn_id, decision, reason=reason
+        )
+
+    async def export_playground_report(self, session_id: str) -> PlaygroundReport:
+        return await asyncio.to_thread(self._sync.export_playground_report, session_id)
